@@ -2,11 +2,14 @@ package main
 
 import (
 	"fmt"
+
 	"github.com/alexflint/go-arg"
+
 	// "golang.org/x/text/language"
 	// "golang.org/x/text/message"
 	"math"
 	"math/rand/v2"
+
 	// "os"
 	"strconv"
 	"strings"
@@ -231,7 +234,7 @@ func (s Simulation) Analyze() (uint64, uint64, uint64, uint64, uint64) {
 				cellInfected = true
 			}
 		}
-		if cellInfected == true {
+		if cellInfected {
 			cellsInfectedAnimals++
 		}
 	}
