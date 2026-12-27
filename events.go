@@ -76,7 +76,8 @@ func EventLeakVirionsFromAnimals(s *Simulation) {
 				continue
 			}
 			prop := min(lnLeak.Rand(), 1) // a lognormal draw can exceed 1
-			virions := uint32(prop * float64(cell.Animals[i].Virions))
+			virions := toVirions(prop * float64(cell.Animals[i].Virions))
+			virions = min(virions, cell.Animals[i].Virions) // float64 can round up
 			cell.Animals[i].Virions -= virions
 			cell.FreeVirions += virions
 		}
@@ -106,7 +107,7 @@ func EventVirionsIntoAnimals(s *Simulation) {
 		for i := 0; i < len(cell.Animals); i++ {
 			if cell.Animals[i].Virions == 0 {
 				if rand.Float64() < risk {
-					cell.Animals[i].Virions = uint32(lnVirions.Rand())
+					cell.Animals[i].Virions = toVirions(lnVirions.Rand())
 				}
 			}
 		}
@@ -175,5 +176,5 @@ func EventReport(s *Simulation) {
 	for _, n := range []uint64{animals, cellsInfected, animalsInfected, animalViralLoad, freeViralLoad} {
 		row = append(row, strconv.FormatUint(n, 10))
 	}
-	o.W.Write(append(row, o.After...)) // the caller checks W.Error
+	o.W.Write(append(row, o.After...))
 }

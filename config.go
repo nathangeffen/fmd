@@ -68,9 +68,7 @@ func (sp Spec) Draw() float64 {
 			}
 		}
 	case "lognormal":
-		mu := (math.Log(sp.Lo) + math.Log(sp.Hi)) / 2
-		sigma := (math.Log(sp.Hi) - math.Log(sp.Lo)) / 3.92
-		return math.Exp(mu + sigma*rand.NormFloat64())
+		return LogNormalFromInterval(sp.Lo, sp.Hi).Rand()
 	}
 	panic("unknown distribution " + sp.Dist) // parseSpec rejects these
 }
@@ -172,10 +170,11 @@ func ReadConfig(path string) (*Config, error) {
 			if len(f) != 2 {
 				return fail("init.cell takes one comma-separated value")
 			}
-			var ic InitialCell
-			if err := ic.UnmarshalText([]byte(f[1])); err != nil {
+			ic, err := parseInitialCell(f[1])
+			if err != nil {
 				return fail("init.cell: %v", err)
 			}
+			ic.Line = n
 			c.InitialCells = append(c.InitialCells, ic)
 			continue
 		}

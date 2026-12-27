@@ -69,9 +69,6 @@ func runAll(config *Config) error {
 	if err := settings.Load(config); err != nil {
 		return err
 	}
-	if _, err := NewSimulation(settings); err != nil {
-		return err
-	}
 	if err := writeHeader(config, settings.Groups(), startTime); err != nil {
 		return err
 	}
@@ -82,12 +79,9 @@ func runAll(config *Config) error {
 	for range runtime.GOMAXPROCS(0) {
 		wg.Go(func() {
 			for j := range jobs {
-				rows, err := simulate(config, j)
+				rows := simulate(config, j)
 				mu.Lock()
-				if err == nil {
-					_, err = os.Stdout.Write(rows)
-				}
-				if err != nil {
+				if _, err := os.Stdout.Write(rows); err != nil {
 					fatal(err)
 				}
 				mu.Unlock()
@@ -109,13 +103,10 @@ func runAll(config *Config) error {
 }
 
 // simulate runs one simulation and returns its CSV rows.
-func simulate(config *Config, j job) ([]byte, error) {
+func simulate(config *Config, j job) []byte {
 	// NewSimulation copies the parameters, so runs of a sample share nothing
 	// that changes.
-	s, err := NewSimulation(*j.parameters)
-	if err != nil {
-		return nil, err
-	}
+	s := NewSimulation(*j.parameters)
 	_, sampledValues := config.Sampled(j.parameters.Groups())
 	var buf bytes.Buffer
 	s.Output = &Output{
@@ -124,6 +115,6 @@ func simulate(config *Config, j job) ([]byte, error) {
 		After:  sampledValues,
 	}
 	s.Run()
-	s.Output.W.Flush()
-	return buf.Bytes(), s.Output.W.Error()
+	s.Output.W.Flush() // cannot fail: it writes to memory
+	return buf.Bytes()
 }
