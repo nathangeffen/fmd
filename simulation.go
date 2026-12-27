@@ -39,6 +39,12 @@ func toVirions(v float64) uint64 {
 	return 0 // also for NaN
 }
 
+// roundRandomly rounds v up or down to a whole number of virions, so that the
+// average is v: 0.7 becomes 1 in 70% of cases, otherwise 0.
+func roundRandomly(v float64) uint64 {
+	return toVirions(v + rand.Float64())
+}
+
 // NewSimulation returns a simulation with its initial population. The
 // parameters must come from Load, which checks them.
 func NewSimulation(parameters Parameters) *Simulation {

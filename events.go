@@ -26,16 +26,10 @@ type Event func(s *Simulation)
 //	AnimalVirionsGrow
 //	AnimalVirionsDie
 //	VirionsToNeighbouringCells
-//	VirionsLongDistance
+//	VirionsLongDistance, e.g. by transport
 //	AnimalsDie
 //	AnimalsBirth
-//	Spread to neighbouring cells
-//	Transport spread
-//	Deaths
-//	Increase animal viral load
-//	Reduce animal viral load
 //	Cure animals
-//	Reduce free cell virions
 var eventsByName = map[string]Event{
 	"EventLeakVirionsFromAnimals": EventLeakVirionsFromAnimals,
 	"EventVirionsIntoAnimals":     EventVirionsIntoAnimals,
@@ -71,14 +65,17 @@ func EventLeakVirionsFromAnimals(s *Simulation) {
 	lnLeak := NewLogNormal(p.MeanProp, p.SdProp)
 	for c := range s.Cells {
 		cell := &s.Cells[c]
-		for i := 0; i < len(cell.Animals); i++ {
-			if cell.Animals[i].Virions == 0 {
+		for i := range cell.Animals {
+			animal := &cell.Animals[i]
+			if animal.Virions == 0 {
 				continue
 			}
 			prop := min(lnLeak.Rand(), 1) // a lognormal draw can exceed 1
-			virions := toVirions(prop * float64(cell.Animals[i].Virions))
-			virions = min(virions, cell.Animals[i].Virions) // float64 can round up
-			cell.Animals[i].Virions -= virions
+			// Always rounding down would leave the last few virions in the
+			// animal for ever.
+			virions := roundRandomly(prop * float64(animal.Virions))
+			virions = min(virions, animal.Virions) // float64 can round up
+			animal.Virions -= virions
 			cell.FreeVirions += virions
 		}
 	}
@@ -104,11 +101,10 @@ func EventVirionsIntoAnimals(s *Simulation) {
 			continue
 		}
 		risk := float64(cell.FreeVirions) / (float64(cell.FreeVirions) + float64(p.K))
-		for i := 0; i < len(cell.Animals); i++ {
-			if cell.Animals[i].Virions == 0 {
-				if rand.Float64() < risk {
-					cell.Animals[i].Virions = toVirions(lnVirions.Rand())
-				}
+		for i := range cell.Animals {
+			animal := &cell.Animals[i]
+			if animal.Virions == 0 && rand.Float64() < risk {
+				animal.Virions = toVirions(lnVirions.Rand())
 			}
 		}
 	}
@@ -141,40 +137,43 @@ var outputFields = []string{
 	"iteration", "animals", "cells_infected", "animals_infected", "animal_vl", "free_vl",
 }
 
-// Analyze returns the number of animals, cells with infected animals and infected
-// animals, and the total virions in animals and free in cells.
-func (s *Simulation) Analyze() (uint64, uint64, uint64, uint64, uint64) {
-	var animals uint64
-	var animalsInfected uint64
-	var animalViralLoad uint64
-	var freeViralLoad uint64
-	var cellsInfectedAnimals uint64
+// Summary is the state of a simulation, totalled over its cells.
+type Summary struct {
+	Animals         uint64
+	CellsInfected   uint64 // cells with at least one infected animal
+	AnimalsInfected uint64
+	AnimalViralLoad uint64 // virions in animals
+	FreeViralLoad   uint64 // virions free in cells
+}
+
+// Analyze returns a summary of the current state of the simulation.
+func (s *Simulation) Analyze() Summary {
+	var sum Summary
 	for _, cell := range s.Cells {
-		freeViralLoad += uint64(cell.FreeVirions)
-		animals += uint64(len(cell.Animals))
+		sum.Animals += uint64(len(cell.Animals))
+		sum.FreeViralLoad += cell.FreeVirions
 		cellInfected := false
 		for _, animal := range cell.Animals {
 			if animal.Virions > 0 {
-				animalsInfected++
-				animalViralLoad += uint64(animal.Virions)
+				sum.AnimalsInfected++
+				sum.AnimalViralLoad += animal.Virions
 				cellInfected = true
 			}
 		}
 		if cellInfected {
-			cellsInfectedAnimals++
+			sum.CellsInfected++
 		}
 	}
-	return animals, cellsInfectedAnimals, animalsInfected, animalViralLoad, freeViralLoad
+	return sum
 }
 
 // EventReport writes the current state of the simulation as a CSV row.
 func EventReport(s *Simulation) {
-	o := s.Output
-	animals, cellsInfected, animalsInfected, animalViralLoad, freeViralLoad := s.Analyze()
-	row := append([]string{}, o.Before...)
-	row = append(row, strconv.Itoa(s.Iteration))
-	for _, n := range []uint64{animals, cellsInfected, animalsInfected, animalViralLoad, freeViralLoad} {
-		row = append(row, strconv.FormatUint(n, 10))
+	sum := s.Analyze()
+	values := []string{strconv.Itoa(s.Iteration)}
+	for _, n := range []uint64{sum.Animals, sum.CellsInfected, sum.AnimalsInfected,
+		sum.AnimalViralLoad, sum.FreeViralLoad} {
+		values = append(values, strconv.FormatUint(n, 10))
 	}
-	o.W.Write(append(row, o.After...))
+	s.Output.W.Write(slices.Concat(s.Output.Before, values, s.Output.After))
 }
