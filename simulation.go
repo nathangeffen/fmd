@@ -1,7 +1,6 @@
 package main
 
-// The simulation engine: the grid, the animals, the initial population and the
-// main loop.
+// The simulation engine: the grid, the animals and the main loop.
 
 import (
 	"math"
@@ -52,57 +51,12 @@ func NewSimulation(parameters Parameters) *Simulation {
 		Parameters: parameters,
 		Cells:      make([]Cell, parameters.Sim.Rows*parameters.Sim.Cols),
 	}
-	for _, ic := range parameters.InitialCells {
-		s.SetInfectedAnimals(ic)
-	}
-	if parameters.UseRandom {
-		s.RandomlyPopulate(parameters.Random)
-	}
+	s.populate()
 	return s
 }
 
 func (s *Simulation) Index(row int, col int) int {
 	return row*s.Parameters.Sim.Cols + col
-}
-
-// SetInfectedAnimals puts animals, some of them infected, in one cell.
-func (s *Simulation) SetInfectedAnimals(initial InitialCell) {
-	animals := make([]Animal, initial.NumAnimals)
-	lnVirions := LogNormal{mu: math.Log(initial.MedianViralLoad), sigma: initial.SigmaViralLoad}
-	for i := range initial.NumInfected {
-		animals[i].Virions = toVirions(lnVirions.Rand())
-	}
-	rand.Shuffle(len(animals), func(i, j int) {
-		animals[i], animals[j] = animals[j], animals[i]
-	})
-	s.Cells[s.Index(initial.Row, initial.Col)].Animals = animals
-}
-
-// RandomlyPopulate puts animals, some of them infected, in randomly chosen
-// cells.
-func (s *Simulation) RandomlyPopulate(r RandomPopulation) {
-	lnAnimals := NewLogNormal(r.MeanAnimals, r.SdAnimals)
-	lnVirions := NewLogNormal(r.MeanVirions, r.SdVirions)
-	for i := range s.Cells {
-		// Possibly put animals in a cell
-		if rand.Float64() >= r.PropCellsWithAnimals {
-			continue
-		}
-		// Populate animals
-		numAnimals := uint32(lnAnimals.Rand())
-		s.Cells[i].Animals = make([]Animal, numAnimals)
-		// Possibly infect a cell
-		if rand.Float64() >= r.RiskCellInfected {
-			continue
-		}
-		for j := range s.Cells[i].Animals {
-			// Possibly infect an animal
-			if rand.Float64() >= r.RiskAnimalInfected {
-				continue
-			}
-			s.Cells[i].Animals[j].Virions = toVirions(lnVirions.Rand())
-		}
-	}
 }
 
 func (s *Simulation) runEvents(events []Event) {
