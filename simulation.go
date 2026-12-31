@@ -10,10 +10,16 @@ import (
 type Animal struct {
 	Virions           uint64
 	timeStepsInfected int
-	// recovered is immunity, from 0, fully susceptible, to 1, immune. Clearing
-	// an infection sets it to 1. A later event will lower it over time, so that
-	// an animal becomes susceptible again by degrees.
-	recovered float64
+	// immune is immunity, from 0, fully susceptible, to 1, immune, whether it
+	// comes from recovering or from a vaccine. Clearing an infection sets it to
+	// 1, EventImmunityWanes lowers it over time, and EventVaccinateAnimals
+	// raises it as a vaccine takes effect.
+	immune float64
+	// vaccinated counts the time steps since the animal was vaccinated, while
+	// its immunity is still building up. EventVaccinateAnimals sets it back to
+	// 0 once the vaccine has taken full effect, so 0 means that nothing is
+	// building up, not that the animal has never been vaccinated.
+	vaccinated int
 }
 
 type Cell struct {
@@ -27,6 +33,9 @@ type Simulation struct {
 	Parameters Parameters
 	Iteration  int
 	Output     *Output // where EventReport writes
+	// Vaccinating latches on when EventVaccinateAnimals first finds its
+	// conditions met, so that a campaign does not stop if prevalence falls.
+	Vaccinating bool
 }
 
 // toVirions converts a number of virions to an integer, limiting it to the

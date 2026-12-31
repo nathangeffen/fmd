@@ -18,7 +18,7 @@ type SimParams struct {
 
 	// Names of events, separated by spaces, in the order they run.
 	BeforeEvents string `cfg:"before_events" default:"EventReport" help:"events to run once before the first iteration"`
-	DuringEvents string `cfg:"during_events" default:"EventAnimalVirionsGrow EventAnimalVirionsDie EventLeakVirionsFromAnimals EventVirionsToNeighbouringCells EventAnimalsLongDistance EventVirionsIntoAnimals EventAnimalsDie EventAnimalsBirth EventFreeVirionsDie EventReport" help:"events to run in every iteration"`
+	DuringEvents string `cfg:"during_events" default:"EventAnimalVirionsGrow EventAnimalVirionsDie EventLeakVirionsFromAnimals EventVirionsToNeighbouringCells EventAnimalsLongDistance EventVirionsIntoAnimals EventAnimalsDie EventAnimalsBirth EventImmunityWanes EventFreeVirionsDie EventReport" help:"events to run in every iteration"`
 	AfterEvents  string `cfg:"after_events" default:"" help:"events to run once after the last iteration"`
 }
 
@@ -43,6 +43,8 @@ type Parameters struct {
 	Transport TransportParams
 	Death     DeathParams
 	Birth     BirthParams
+	Wane      WaneParams
+	Vaccinate VaccinateParams
 
 	// The events named in Sim.
 	Before, During, After []Event
@@ -51,7 +53,7 @@ type Parameters struct {
 // Groups lists everything that owns configuration variables.
 func (p *Parameters) Groups() []ParamGroup {
 	return []ParamGroup{&p.Sim, &p.Random, &p.Leak, &p.Infect, &p.Die, &p.Grow, &p.Clear,
-		&p.Spread, &p.Transport, &p.Death, &p.Birth}
+		&p.Spread, &p.Transport, &p.Death, &p.Birth, &p.Wane, &p.Vaccinate}
 }
 
 // Load sets the parameters from a configuration file, drawing the variables

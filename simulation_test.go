@@ -64,10 +64,15 @@ func TestRunOrder(t *testing.T) {
 
 // TestSimulate runs a small simulation from its configuration to its CSV rows.
 func TestSimulate(t *testing.T) {
+	// The default events include deaths and births. Both are switched off, so
+	// that the number of animals stays where the initial population puts it.
 	c := mustRead(t, `sim.rows 2
 sim.cols 3
 sim.iterations 5
 leak.mean_prop 0.05 0.2 uniform
+death.risk 0
+death.risk_infected 0
+birth.risk 0
 init.cell 0,0,10,2,1000,0.5
 init.cell 1,2,20,0,0,0
 `)

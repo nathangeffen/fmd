@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"slices"
 	"testing"
 )
@@ -8,13 +9,21 @@ import (
 func TestAnalyze(t *testing.T) {
 	s := &Simulation{Cells: []Cell{
 		{},
-		{Animals: []Animal{{Virions: 5}, {}, {Virions: 7}}, FreeVirions: 100},
-		{Animals: []Animal{{}, {}}, FreeVirions: 20},
+		{Animals: []Animal{{Virions: 5}, {immune: 0.5}, {Virions: 7, immune: 1}}, FreeVirions: 100},
+		{Animals: []Animal{{immune: 0.25, vaccinated: 3}, {vaccinated: 1}}, FreeVirions: 20},
 		{Animals: []Animal{{Virions: 1}}},
 	}}
-	want := Summary{Animals: 6, CellsInfected: 2, AnimalsInfected: 3, AnimalViralLoad: 13, FreeViralLoad: 120}
+	want := Summary{Animals: 6, CellsInfected: 2, AnimalsInfected: 3, AnimalViralLoad: 13,
+		FreeViralLoad: 120, Immunity: 1.75, AnimalsVaccinating: 2}
 	if got := s.Analyze(); got != want {
 		t.Errorf("got %+v, want %+v", got, want)
+	}
+	// Six animals share 1.75 immunity between them.
+	if got := want.MeanImmunity(); math.Abs(got-0.2916666666666667) > 1e-12 {
+		t.Errorf("mean immunity is %g, want 1.75/6", got)
+	}
+	if got := (Summary{}).MeanImmunity(); got != 0 {
+		t.Errorf("an empty simulation has mean immunity %g, want 0", got)
 	}
 }
 
@@ -222,15 +231,15 @@ func TestAnimalVirionsDieProportion(t *testing.T) {
 	}
 }
 
-// An animal that loses its last virion has recovered; one that keeps any has not.
+// An animal that loses its last virion has immune; one that keeps any has not.
 func TestAnimalVirionsDieRecovery(t *testing.T) {
-	if a := clearOnce(1000, 2); a.recovered != 1 || a.timeStepsInfected != 0 {
-		t.Errorf("a cleared animal has recovered %g and %d time steps infected, want 1 and 0",
-			a.recovered, a.timeStepsInfected)
+	if a := clearOnce(1000, 2); a.immune != 1 || a.timeStepsInfected != 0 {
+		t.Errorf("a cleared animal has immune %g and %d time steps infected, want 1 and 0",
+			a.immune, a.timeStepsInfected)
 	}
-	if a := clearOnce(1000, 0.25); a.recovered != 0 || a.timeStepsInfected != 4 {
-		t.Errorf("a still infected animal has recovered %g and %d time steps infected, want 0 and 4",
-			a.recovered, a.timeStepsInfected)
+	if a := clearOnce(1000, 0.25); a.immune != 0 || a.timeStepsInfected != 4 {
+		t.Errorf("a still infected animal has immune %g and %d time steps infected, want 0 and 4",
+			a.immune, a.timeStepsInfected)
 	}
 }
 
@@ -247,31 +256,31 @@ func TestAnimalVirionsDieLeavesTheCellAlone(t *testing.T) {
 			t.Fatalf("after clearing %d the animal's virions rose from %d to %d", i+1, virions, got)
 		}
 	}
-	if a := s.Cells[0].Animals[0]; a.Virions != 0 || a.recovered != 1 {
-		t.Errorf("after 100 clearings the animal has %d virions and recovered %g, want 0 and 1",
-			a.Virions, a.recovered)
+	if a := s.Cells[0].Animals[0]; a.Virions != 0 || a.immune != 1 {
+		t.Errorf("after 100 clearings the animal has %d virions and immune %g, want 0 and 1",
+			a.Virions, a.immune)
 	}
 	if free := s.Cells[0].FreeVirions; free != 5000 {
 		t.Errorf("the cell has %d free virions, want 5000: clearing does not shed them", free)
 	}
-	if a := s.Cells[0].Animals[1]; a.Virions != 0 || a.recovered != 0 {
-		t.Errorf("the uninfected animal has %d virions and recovered %g, want 0 and 0",
-			a.Virions, a.recovered)
+	if a := s.Cells[0].Animals[1]; a.Virions != 0 || a.immune != 0 {
+		t.Errorf("the uninfected animal has %d virions and immune %g, want 0 and 0",
+			a.Virions, a.immune)
 	}
 }
 
-// A recovered animal cannot be infected, however many free virions there are.
+// A immune animal cannot be infected, however many free virions there are.
 func TestRecoveredAnimalsAreImmune(t *testing.T) {
 	const n = 1000
 	animals := make([]Animal, n)
 	for i := range animals {
-		animals[i].recovered = 1
+		animals[i].immune = 1
 	}
 	s := &Simulation{Cells: []Cell{{Animals: animals, FreeVirions: 1_000_000}}}
 	s.Parameters.Infect = InfectParams{K: 0, MeanVirions: 1000} // risk 1 without immunity
 	EventVirionsIntoAnimals(s)
 	if got := s.Analyze().AnimalsInfected; got != 0 {
-		t.Errorf("%d recovered animals were infected, want 0", got)
+		t.Errorf("%d immune animals were infected, want 0", got)
 	}
 }
 
@@ -476,7 +485,7 @@ func TestTransportSmallCell(t *testing.T) {
 func TestTransportCarriesInfection(t *testing.T) {
 	s := transportGrid([]int{3, 3}, TransportParams{Risk: 1, MaxAnimals: 3})
 	for i := range s.Cells[0].Animals {
-		s.Cells[0].Animals[i] = Animal{Virions: 500, recovered: 0.5, timeStepsInfected: 2}
+		s.Cells[0].Animals[i] = Animal{Virions: 500, immune: 0.5, timeStepsInfected: 2}
 	}
 	EventAnimalsLongDistance(s)
 	moved := 0
@@ -485,8 +494,8 @@ func TestTransportCarriesInfection(t *testing.T) {
 			if a.Virions == 0 {
 				continue
 			}
-			if a.Virions != 500 || a.recovered != 0.5 || a.timeStepsInfected != 2 {
-				t.Fatalf("an animal has %+v, want 500 virions, 0.5 recovered and 2 time steps", a)
+			if a.Virions != 500 || a.immune != 0.5 || a.timeStepsInfected != 2 {
+				t.Fatalf("an animal has %+v, want 500 virions, 0.5 immune and 2 time steps", a)
 			}
 		}
 	}
@@ -604,7 +613,7 @@ func TestAnimalsDieAllOrNone(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := &Simulation{Cells: []Cell{{
-				Animals:     []Animal{{Virions: 1000}, {recovered: 1}, {Virions: 2000}},
+				Animals:     []Animal{{Virions: 1000}, {immune: 1}, {Virions: 2000}},
 				FreeVirions: 100,
 			}}}
 			s.Parameters.Death = tt.p
@@ -645,13 +654,13 @@ func TestAnimalsDieRisks(t *testing.T) {
 func TestAnimalsDieKeepState(t *testing.T) {
 	s := &Simulation{Cells: []Cell{{Animals: []Animal{
 		{Virions: 1000, timeStepsInfected: 3}, // infected, dies
-		{recovered: 1},                        // recovered, lives
+		{immune: 1},                           // immune, lives
 		{Virions: 2000, timeStepsInfected: 5}, // infected, dies
-		{recovered: 0.5},                      // lives
+		{immune: 0.5},                         // lives
 	}}}}
 	s.Parameters.Death = DeathParams{RiskInfected: 1}
 	EventAnimalsDie(s)
-	want := []Animal{{recovered: 1}, {recovered: 0.5}}
+	want := []Animal{{immune: 1}, {immune: 0.5}}
 	if got := s.Cells[0].Animals; !slices.Equal(got, want) {
 		t.Errorf("the survivors are %+v, want %+v", got, want)
 	}
@@ -694,7 +703,7 @@ func TestAnimalsBirthNoneOrAll(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := &Simulation{Cells: []Cell{
-				{Animals: []Animal{{Virions: 1000}, {recovered: 1}, {}}},
+				{Animals: []Animal{{Virions: 1000}, {immune: 1}, {}}},
 				{}, // empty, and must stay empty
 			}}
 			s.Parameters.Birth = BirthParams{Risk: tt.risk}
@@ -710,11 +719,11 @@ func TestAnimalsBirthNoneOrAll(t *testing.T) {
 }
 
 // The young are born uninfected, susceptible and with no infection clock, from
-// infected and recovered dams alike.
+// infected and immune dams alike.
 func TestAnimalsBirthYoungAreSusceptible(t *testing.T) {
 	s := &Simulation{Cells: []Cell{{Animals: []Animal{
 		{Virions: 1000, timeStepsInfected: 4},
-		{recovered: 1},
+		{immune: 1},
 	}}}}
 	s.Parameters.Birth = BirthParams{Risk: 1}
 	EventAnimalsBirth(s)
@@ -726,8 +735,8 @@ func TestAnimalsBirthYoungAreSusceptible(t *testing.T) {
 	if a := s.Cells[0].Animals[0]; a.Virions != 1000 || a.timeStepsInfected != 4 {
 		t.Errorf("the infected dam is %+v, want it unchanged", a)
 	}
-	if a := s.Cells[0].Animals[1]; a.recovered != 1 {
-		t.Errorf("the recovered dam is %+v, want it unchanged", a)
+	if a := s.Cells[0].Animals[1]; a.immune != 1 {
+		t.Errorf("the immune dam is %+v, want it unchanged", a)
 	}
 }
 
@@ -752,6 +761,239 @@ func TestAnimalsBirthYoungDoNotBreed(t *testing.T) {
 			t.Fatalf("after event %d the cell has %d animals, want %d",
 				i+1, len(s.Cells[0].Animals), want)
 		}
+	}
+}
+
+// waneOnce returns one animal's immunity after one waning event.
+func waneOnce(immune, prop float64) float64 {
+	s := &Simulation{Cells: []Cell{{Animals: []Animal{{immune: immune}}}}}
+	s.Parameters.Wane = WaneParams{MeanProp: prop}
+	EventImmunityWanes(s)
+	return s.Cells[0].Animals[0].immune
+}
+
+func TestImmunityWanesByProportion(t *testing.T) {
+	for _, tt := range []struct{ immune, prop, want float64 }{
+		{1, 0, 1}, // nothing wanes
+		{1, 0.25, 0.75},
+		{0.5, 0.25, 0.375},
+		{1, 1, 0},    // a proportion of 1 clears it
+		{1, 2, 0},    // and so does one over 1
+		{0, 0.25, 0}, // an animal with no immunity has none to lose
+	} {
+		if got := waneOnce(tt.immune, tt.prop); math.Abs(got-tt.want) > 1e-9 {
+			t.Errorf("immunity %g waning by %g gave %g, want %g",
+				tt.immune, tt.prop, got, tt.want)
+		}
+	}
+}
+
+// Immunity decays exponentially and stays in [0, 1].
+func TestImmunityWanesExponentially(t *testing.T) {
+	s := &Simulation{Cells: []Cell{{Animals: []Animal{{immune: 1}, {immune: 1, Virions: 500}}}}}
+	// The large sd makes some draws exceed 1, which must not take it below 0.
+	s.Parameters.Wane = WaneParams{MeanProp: 0.1, SdProp: 0.5}
+	previous := 1.0
+	for i := range 50 {
+		EventImmunityWanes(s)
+		got := s.Cells[0].Animals[0].immune
+		if got < 0 || got > 1 {
+			t.Fatalf("after event %d immunity is %g, want it within [0, 1]", i+1, got)
+		}
+		if got > previous {
+			t.Fatalf("after event %d immunity rose from %g to %g", i+1, previous, got)
+		}
+		previous = got
+	}
+	if previous == 1 {
+		t.Error("immunity did not wane at all")
+	}
+	// An infected animal's immunity wanes too.
+	if got := s.Cells[0].Animals[1].immune; got == 1 {
+		t.Error("the infected animal's immunity did not wane")
+	}
+}
+
+// With no variation the decay is exactly (1 - mean_prop) per time step.
+func TestImmunityWanesAtTheRightRate(t *testing.T) {
+	s := &Simulation{Cells: []Cell{{Animals: []Animal{{immune: 1}}}}}
+	s.Parameters.Wane = WaneParams{MeanProp: 0.1}
+	for i := range 50 {
+		EventImmunityWanes(s)
+		want := math.Pow(0.9, float64(i+1))
+		if got := s.Cells[0].Animals[0].immune; math.Abs(got-want) > 1e-9 {
+			t.Fatalf("after event %d immunity is %g, want %g", i+1, got, want)
+		}
+	}
+}
+
+// Once immunity has waned, the animal can be infected again.
+func TestWaningRestoresSusceptibility(t *testing.T) {
+	const n = 1000
+	animals := make([]Animal, n)
+	for i := range animals {
+		animals[i].immune = 1
+	}
+	s := &Simulation{Cells: []Cell{{Animals: animals, FreeVirions: 1_000_000}}}
+	s.Parameters.Infect = InfectParams{K: 0, MeanVirions: 1000} // risk 1 without immunity
+	s.Parameters.Wane = WaneParams{MeanProp: 0.5}
+	EventVirionsIntoAnimals(s)
+	if got := s.Analyze().AnimalsInfected; got != 0 {
+		t.Fatalf("%d immune animals were infected, want 0", got)
+	}
+	// Immunity halves each time. It never quite reaches 0, so it needs enough
+	// halvings that no animal of the thousand escapes infection.
+	for range 60 {
+		EventImmunityWanes(s)
+	}
+	EventVirionsIntoAnimals(s)
+	if got := s.Analyze().AnimalsInfected; got != n {
+		t.Errorf("%d of %d animals with waned immunity were infected, want all", got, n)
+	}
+}
+
+// vaccinateGrid returns a grid of cells with the given numbers of animals.
+func vaccinateGrid(counts []int, p VaccinateParams) *Simulation {
+	s := &Simulation{Cells: make([]Cell, len(counts))}
+	s.Parameters.Sim.Rows, s.Parameters.Sim.Cols = 1, len(counts)
+	s.Parameters.Vaccinate = p
+	for i, n := range counts {
+		s.Cells[i].Animals = make([]Animal, n)
+	}
+	return s
+}
+
+// Immunity must build up in equal steps and stop at the efficacy.
+func TestVaccinationBuildsUpImmunity(t *testing.T) {
+	s := vaccinateGrid([]int{1}, VaccinateParams{Risk: 1, Efficacy: 0.8, StepsToImmunity: 4})
+	for i, want := range []float64{0.2, 0.4, 0.6, 0.8, 0.8} {
+		EventVaccinateAnimals(s)
+		s.Parameters.Vaccinate.Risk = 0 // vaccinate once, then only build up
+		if got := s.Cells[0].Animals[0].immune; math.Abs(got-want) > 1e-9 {
+			t.Fatalf("after event %d immunity is %g, want %g", i+1, got, want)
+		}
+	}
+	// The counter is back to 0 once the vaccine has taken full effect.
+	if got := s.Cells[0].Animals[0].vaccinated; got != 0 {
+		t.Errorf("the counter is %d, want 0 once immunity is complete", got)
+	}
+}
+
+// A vaccine takes effect at once if it needs no time to build up.
+func TestVaccinationWithoutDelay(t *testing.T) {
+	for _, steps := range []int{0, 1} {
+		s := vaccinateGrid([]int{1}, VaccinateParams{Risk: 1, Efficacy: 0.9, StepsToImmunity: steps})
+		EventVaccinateAnimals(s)
+		if got := s.Cells[0].Animals[0].immune; got != 0.9 {
+			t.Errorf("with %d steps to immunity the animal's immunity is %g, want 0.9", steps, got)
+		}
+	}
+}
+
+// Vaccination never lowers the immunity an animal already has.
+func TestVaccinationDoesNotLowerImmunity(t *testing.T) {
+	s := vaccinateGrid([]int{2}, VaccinateParams{Risk: 1, Efficacy: 0.5, StepsToImmunity: 10})
+	s.Cells[0].Animals[0].immune = 1 // recovered, so better protected
+	EventVaccinateAnimals(s)
+	if got := s.Cells[0].Animals[0].immune; got != 1 {
+		t.Errorf("the recovered animal's immunity is %g, want 1", got)
+	}
+	if got := s.Cells[0].Animals[1].immune; math.Abs(got-0.05) > 1e-9 {
+		t.Errorf("the other animal's immunity is %g, want 0.05", got)
+	}
+}
+
+// Whole cells are vaccinated, and empty cells are left alone.
+func TestVaccinationTakesWholeCells(t *testing.T) {
+	s := vaccinateGrid([]int{5, 0, 5}, VaccinateParams{Risk: 1, Efficacy: 1, StepsToImmunity: 1})
+	EventVaccinateAnimals(s)
+	for c, cell := range s.Cells {
+		for i, a := range cell.Animals {
+			if a.immune != 1 {
+				t.Errorf("animal %d of cell %d has immunity %g, want 1", i, c, a.immune)
+			}
+		}
+	}
+	if len(s.Cells[1].Animals) != 0 {
+		t.Error("the empty cell gained animals")
+	}
+}
+
+func TestVaccinationStartIteration(t *testing.T) {
+	s := vaccinateGrid([]int{10}, VaccinateParams{Risk: 1, Efficacy: 1, StepsToImmunity: 1, StartIteration: 3})
+	for s.Iteration = range 3 {
+		EventVaccinateAnimals(s)
+		if s.Vaccinating || s.Cells[0].Animals[0].immune != 0 {
+			t.Fatalf("iteration %d vaccinated, want none before iteration 3", s.Iteration)
+		}
+	}
+	s.Iteration = 3
+	EventVaccinateAnimals(s)
+	if !s.Vaccinating || s.Cells[0].Animals[0].immune != 1 {
+		t.Error("iteration 3 did not vaccinate")
+	}
+}
+
+func TestVaccinationStartPrevalence(t *testing.T) {
+	s := vaccinateGrid([]int{10}, VaccinateParams{Risk: 1, Efficacy: 1, StepsToImmunity: 1, StartPrevalence: 0.5})
+	EventVaccinateAnimals(s)
+	if s.Vaccinating {
+		t.Fatal("vaccination started with no animal infected")
+	}
+	for i := range 4 { // 40% infected, still below the threshold
+		s.Cells[0].Animals[i].Virions = 1000
+	}
+	EventVaccinateAnimals(s)
+	if s.Vaccinating {
+		t.Fatal("vaccination started at 40% prevalence, want it at 50%")
+	}
+	s.Cells[0].Animals[4].Virions = 1000
+	EventVaccinateAnimals(s)
+	if !s.Vaccinating {
+		t.Fatal("vaccination did not start at 50% prevalence")
+	}
+	// Once started it latches on, even though prevalence falls back to 0.
+	for i := range s.Cells[0].Animals {
+		s.Cells[0].Animals[i] = Animal{}
+	}
+	EventVaccinateAnimals(s)
+	if !s.Vaccinating || s.Cells[0].Animals[0].immune != 1 {
+		t.Error("vaccination stopped when prevalence fell")
+	}
+}
+
+// An animal keeps building immunity even if the campaign's conditions lapse.
+func TestVaccinationBuildsUpAfterStarting(t *testing.T) {
+	s := vaccinateGrid([]int{1}, VaccinateParams{Risk: 1, Efficacy: 1, StepsToImmunity: 4})
+	EventVaccinateAnimals(s)
+	s.Parameters.Vaccinate.Risk = 0 // no more cells are chosen
+	for range 3 {
+		EventVaccinateAnimals(s)
+	}
+	if got := s.Cells[0].Animals[0].immune; got != 1 {
+		t.Errorf("immunity is %g, want 1: the build-up must continue", got)
+	}
+}
+
+// Vaccination and waning work on the same immunity, so a vaccine protects
+// against infection exactly as recovering does.
+func TestVaccinatedAnimalsResistInfection(t *testing.T) {
+	const n = 1000
+	s := vaccinateGrid([]int{n}, VaccinateParams{Risk: 1, Efficacy: 1, StepsToImmunity: 1})
+	s.Parameters.Infect = InfectParams{K: 0, MeanVirions: 1000} // risk 1 without immunity
+	s.Cells[0].FreeVirions = 1_000_000
+	EventVaccinateAnimals(s)
+	EventVirionsIntoAnimals(s)
+	if got := s.Analyze().AnimalsInfected; got != 0 {
+		t.Errorf("%d vaccinated animals were infected, want 0", got)
+	}
+	s.Parameters.Wane = WaneParams{MeanProp: 0.5}
+	for range 60 { // enough halvings that immunity cannot protect any of them
+		EventImmunityWanes(s)
+	}
+	EventVirionsIntoAnimals(s)
+	if got := s.Analyze().AnimalsInfected; got != n {
+		t.Errorf("%d of %d animals infected once the vaccine wore off, want all", got, n)
 	}
 }
 

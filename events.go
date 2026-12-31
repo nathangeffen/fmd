@@ -30,6 +30,8 @@ var eventsByName = map[string]Event{
 	"EventAnimalsLongDistance":        EventAnimalsLongDistance,
 	"EventAnimalsDie":                 EventAnimalsDie,
 	"EventAnimalsBirth":               EventAnimalsBirth,
+	"EventImmunityWanes":              EventImmunityWanes,
+	"EventVaccinateAnimals":           EventVaccinateAnimals,
 	"EventReport":                     EventReport,
 }
 
@@ -101,8 +103,8 @@ func EventVirionsIntoAnimals(s *Simulation) {
 		for i := range cell.Animals {
 			animal := &cell.Animals[i]
 			// Immunity lowers the risk in proportion; an animal that has fully
-			// recovered cannot be infected at all.
-			if animal.Virions == 0 && rand.Float64() < risk*(1-animal.recovered) {
+			// immune cannot be infected at all.
+			if animal.Virions == 0 && rand.Float64() < risk*(1-animal.immune) {
 				animal.Virions = toVirions(lnVirions.Rand())
 			}
 		}
@@ -182,7 +184,7 @@ func (p *ClearParams) Params() any  { return p }
 
 // EventAnimalVirionsDie: an infected animal's immune system kills some of its
 // virions, a proportion drawn for each animal. An animal left with none has
-// recovered: it is no longer infected, and its immunity is set to 1, so that
+// immune: it is no longer infected, and its immunity is set to 1, so that
 // EventVirionsIntoAnimals cannot infect it again until something lowers it.
 func EventAnimalVirionsDie(s *Simulation) {
 	p := &s.Parameters.Clear
@@ -199,7 +201,7 @@ func EventAnimalVirionsDie(s *Simulation) {
 			virions := roundRandomly(prop * float64(animal.Virions))
 			animal.Virions -= min(virions, animal.Virions) // float64 can round up
 			if animal.Virions == 0 {
-				animal.recovered = 1
+				animal.immune = 1
 				animal.timeStepsInfected = 0
 			}
 		}
@@ -367,7 +369,8 @@ func (p *BirthParams) Params() any  { return p }
 // EventAnimalsBirth: animals give birth, adding animals to their own cell. Each
 // animal of the cell runs birth.risk, whether or not it is infected; there is no
 // vertical transmission, so the young have no virions, and none of their dam's
-// immunity either, which will be worth revisiting once immunity can wane. The
+// immunity either, which will be worth revisiting now that EventImmunityWanes
+// makes inherited immunity temporary. The
 // young born in a time step cannot themselves give birth in it. A cell with no
 // animals gains none: only EventAnimalsLongDistance can repopulate it.
 func EventAnimalsBirth(s *Simulation) {
@@ -384,6 +387,111 @@ func EventAnimalsBirth(s *Simulation) {
 	}
 }
 
+// WaneParams are the variables of EventImmunityWanes.
+type WaneParams struct {
+	MeanProp float64 `cfg:"mean_prop" default:"0.005" help:"mean proportion of an animal's immunity lost per time step"`
+	SdProp   float64 `cfg:"sd_prop" default:"0.001" help:"sd of proportion of an animal's immunity lost per time step"`
+}
+
+func (p *WaneParams) Name() string { return "wane" }
+func (p *WaneParams) Params() any  { return p }
+
+// EventImmunityWanes: an animal's immunity decays exponentially, by a
+// proportion drawn for each animal, so that a immune animal becomes
+// susceptible again by degrees and EventVirionsIntoAnimals can infect it.
+// Immunity wanes whether or not the animal is currently infected, and clearing
+// an infection sets it back to 1, so exposure tops it up. The decay approaches
+// 0 without reaching it: an animal with immunity 0.001 is all but susceptible.
+func EventImmunityWanes(s *Simulation) {
+	p := &s.Parameters.Wane
+	lnWane := NewLogNormal(p.MeanProp, p.SdProp)
+	for c := range s.Cells {
+		cell := &s.Cells[c]
+		for i := range cell.Animals {
+			animal := &cell.Animals[i]
+			if animal.immune == 0 {
+				continue
+			}
+			prop := min(lnWane.Rand(), 1) // a lognormal draw can exceed 1
+			animal.immune *= 1 - prop
+		}
+	}
+}
+
+// VaccinateParams are the variables of EventVaccinateAnimals.
+type VaccinateParams struct {
+	Risk            float64 `cfg:"risk" default:"0.01" help:"risk a cell with animals is vaccinated per time step, once vaccination has started"`
+	StartIteration  int     `cfg:"start_iteration" default:"0" help:"no animal is vaccinated before this iteration"`
+	StartPrevalence float64 `cfg:"start_prevalence" default:"0" help:"no animal is vaccinated before this proportion of them is infected"`
+	Efficacy        float64 `cfg:"efficacy" default:"0.9" help:"immunity a vaccinated animal reaches, from 0 to 1"`
+	StepsToImmunity int     `cfg:"steps_to_immunity" default:"14" help:"time steps a vaccinated animal takes to reach that immunity"`
+}
+
+func (p *VaccinateParams) Name() string { return "vaccinate" }
+func (p *VaccinateParams) Params() any  { return p }
+
+// vaccinate moves an animal one time step along its vaccine's build-up, raising
+// its immunity towards vaccinate.efficacy. Immunity never falls here: an animal
+// that is already better protected, by recovering or by an earlier vaccine,
+// keeps what it has.
+func (p *VaccinateParams) vaccinate(animal *Animal) {
+	steps := max(p.StepsToImmunity, 1)
+	animal.vaccinated++
+	target := p.Efficacy
+	if animal.vaccinated >= steps {
+		// The vaccine has taken full effect, so there is nothing left to build
+		// up and EventImmunityWanes takes the immunity from here.
+		animal.vaccinated = 0
+	} else {
+		target *= float64(animal.vaccinated) / float64(steps)
+	}
+	animal.immune = max(animal.immune, target)
+}
+
+// EventVaccinateAnimals: whole cells are vaccinated, and the immunity of
+// vaccinated animals builds up over vaccinate.steps_to_immunity time steps.
+//
+// Vaccination starts on the first iteration that is at least
+// vaccinate.start_iteration and on which at least vaccinate.start_prevalence of
+// the animals are infected; both are 0 by default, so that it starts at once.
+// It then stays on even if prevalence falls again. Every animal of a chosen
+// cell is vaccinated, infected ones included, and a cell can be chosen again,
+// which starts its animals' immunity building afresh. Animals born after their
+// cell was vaccinated are not vaccinated themselves.
+func EventVaccinateAnimals(s *Simulation) {
+	p := &s.Parameters.Vaccinate
+	// Immunity keeps building up even after a campaign's conditions lapse.
+	for c := range s.Cells {
+		for i := range s.Cells[c].Animals {
+			if animal := &s.Cells[c].Animals[i]; animal.vaccinated > 0 {
+				p.vaccinate(animal)
+			}
+		}
+	}
+	if !s.Vaccinating {
+		if s.Iteration < p.StartIteration {
+			return
+		}
+		sum := s.Analyze()
+		if sum.Animals == 0 ||
+			float64(sum.AnimalsInfected)/float64(sum.Animals) < p.StartPrevalence {
+			return
+		}
+		s.Vaccinating = true
+	}
+	for c := range s.Cells {
+		cell := &s.Cells[c]
+		if len(cell.Animals) == 0 || rand.Float64() >= p.Risk {
+			continue
+		}
+		for i := range cell.Animals {
+			animal := &cell.Animals[i]
+			animal.vaccinated = 0 // a new vaccination starts its own build-up
+			p.vaccinate(animal)
+		}
+	}
+}
+
 // Output writes the state of one simulation as CSV rows.
 type Output struct {
 	W      *csv.Writer
@@ -396,15 +504,26 @@ type Output struct {
 var outputFields = []string{
 	"sample", "run",
 	"iteration", "animals", "cells_infected", "animals_infected", "animal_vl", "free_vl",
+	"mean_immunity", "animals_vaccinating",
 }
 
 // Summary is the state of a simulation, totalled over its cells.
 type Summary struct {
-	Animals         uint64
-	CellsInfected   uint64 // cells with at least one infected animal
-	AnimalsInfected uint64
-	AnimalViralLoad uint64 // virions in animals
-	FreeViralLoad   uint64 // virions free in cells
+	Animals            uint64
+	CellsInfected      uint64 // cells with at least one infected animal
+	AnimalsInfected    uint64
+	AnimalViralLoad    uint64  // virions in animals
+	FreeViralLoad      uint64  // virions free in cells
+	Immunity           float64 // the animals' immunity, totalled
+	AnimalsVaccinating uint64  // animals whose vaccine has yet to take full effect
+}
+
+// MeanImmunity is the immunity of the average animal, from 0 to 1.
+func (sum Summary) MeanImmunity() float64 {
+	if sum.Animals == 0 {
+		return 0
+	}
+	return sum.Immunity / float64(sum.Animals)
 }
 
 // Analyze returns a summary of the current state of the simulation.
@@ -415,6 +534,10 @@ func (s *Simulation) Analyze() Summary {
 		sum.FreeViralLoad += cell.FreeVirions
 		cellInfected := false
 		for _, animal := range cell.Animals {
+			sum.Immunity += animal.immune
+			if animal.vaccinated > 0 {
+				sum.AnimalsVaccinating++
+			}
 			if animal.Virions > 0 {
 				sum.AnimalsInfected++
 				sum.AnimalViralLoad += animal.Virions
@@ -436,5 +559,7 @@ func EventReport(s *Simulation) {
 		sum.AnimalViralLoad, sum.FreeViralLoad} {
 		values = append(values, strconv.FormatUint(n, 10))
 	}
+	values = append(values, formatNumber(sum.MeanImmunity()),
+		strconv.FormatUint(sum.AnimalsVaccinating, 10))
 	s.Output.W.Write(slices.Concat(s.Output.Before, values, s.Output.After))
 }
