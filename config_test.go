@@ -151,8 +151,8 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 		t.Errorf("got cols %d, name %q and leak.mean_prop %g, want the defaults 10, fmd and 0.1",
 			p.Sim.Cols, p.Sim.Title, p.Leak.MeanProp)
 	}
-	if len(p.Before) != 1 || len(p.During) != 11 || len(p.After) != 0 {
-		t.Errorf("got %d before, %d during and %d after events, want 1, 11 and 0",
+	if len(p.Before) != 1 || len(p.During) != 12 || len(p.After) != 0 {
+		t.Errorf("got %d before, %d during and %d after events, want 1, 12 and 0",
 			len(p.Before), len(p.During), len(p.After))
 	}
 }

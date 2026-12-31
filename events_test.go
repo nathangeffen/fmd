@@ -920,7 +920,8 @@ func TestVaccinationTakesWholeCells(t *testing.T) {
 }
 
 func TestVaccinationStartIteration(t *testing.T) {
-	s := vaccinateGrid([]int{10}, VaccinateParams{Risk: 1, Efficacy: 1, StepsToImmunity: 1, StartIteration: 3})
+	s := vaccinateGrid([]int{10}, VaccinateParams{Risk: 1, Efficacy: 1, StepsToImmunity: 1,
+		StartIteration: 3, StartPrevalence: 2}) // 2 means no prevalence trigger
 	for s.Iteration = range 3 {
 		EventVaccinateAnimals(s)
 		if s.Vaccinating || s.Cells[0].Animals[0].immune != 0 {
@@ -935,7 +936,8 @@ func TestVaccinationStartIteration(t *testing.T) {
 }
 
 func TestVaccinationStartPrevalence(t *testing.T) {
-	s := vaccinateGrid([]int{10}, VaccinateParams{Risk: 1, Efficacy: 1, StepsToImmunity: 1, StartPrevalence: 0.5})
+	s := vaccinateGrid([]int{10}, VaccinateParams{Risk: 1, Efficacy: 1, StepsToImmunity: 1,
+		StartPrevalence: 0.5}) // start_iteration 0 means no scheduled start
 	EventVaccinateAnimals(s)
 	if s.Vaccinating {
 		t.Fatal("vaccination started with no animal infected")
@@ -959,6 +961,30 @@ func TestVaccinationStartPrevalence(t *testing.T) {
 	EventVaccinateAnimals(s)
 	if !s.Vaccinating || s.Cells[0].Animals[0].immune != 1 {
 		t.Error("vaccination stopped when prevalence fell")
+	}
+}
+
+// Either trigger on its own is enough to start a campaign, and with both of
+// them switched off no campaign ever starts.
+func TestVaccinationStartsOnEitherTrigger(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		p     VaccinateParams
+		start bool
+	}{
+		{"the iteration alone", VaccinateParams{StartIteration: 2, StartPrevalence: 2}, true},
+		{"the prevalence alone", VaccinateParams{StartPrevalence: 0.1}, true},
+		{"whichever comes first", VaccinateParams{StartIteration: 2, StartPrevalence: 0.9}, true},
+		{"neither", VaccinateParams{StartPrevalence: 2}, false},
+	} {
+		tc.p.Risk, tc.p.Efficacy, tc.p.StepsToImmunity = 1, 1, 1
+		s := vaccinateGrid([]int{10}, tc.p)
+		s.Cells[0].Animals[0].Virions = 1000 // 10% infected, short of 0.9
+		s.Iteration = 2                      // and far enough on for iteration 2
+		EventVaccinateAnimals(s)
+		if s.Vaccinating != tc.start {
+			t.Errorf("with %s vaccination started: %t, want %t", tc.name, s.Vaccinating, tc.start)
+		}
 	}
 }
 

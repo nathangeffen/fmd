@@ -18,7 +18,7 @@ type SimParams struct {
 
 	// Names of events, separated by spaces, in the order they run.
 	BeforeEvents string `cfg:"before_events" default:"EventReport" help:"events to run once before the first iteration"`
-	DuringEvents string `cfg:"during_events" default:"EventAnimalVirionsGrow EventAnimalVirionsDie EventLeakVirionsFromAnimals EventVirionsToNeighbouringCells EventAnimalsLongDistance EventVirionsIntoAnimals EventAnimalsDie EventAnimalsBirth EventImmunityWanes EventFreeVirionsDie EventReport" help:"events to run in every iteration"`
+	DuringEvents string `cfg:"during_events" default:"EventAnimalVirionsGrow EventAnimalVirionsDie EventLeakVirionsFromAnimals EventVirionsToNeighbouringCells EventAnimalsLongDistance EventVirionsIntoAnimals EventAnimalsDie EventAnimalsBirth EventImmunityWanes EventVaccinateAnimals EventFreeVirionsDie EventReport" help:"events to run in every iteration"`
 	AfterEvents  string `cfg:"after_events" default:"" help:"events to run once after the last iteration"`
 }
 
