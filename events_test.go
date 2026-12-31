@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestAnalyze(t *testing.T) {
 	s := &Simulation{Cells: []Cell{
@@ -66,6 +69,689 @@ func TestLeakProportion(t *testing.T) {
 	}
 	if animal, free := leak(2); animal != 0 || free != 1000 {
 		t.Errorf("proportion over 1: animal has %d and cell %d, want 0 and 1000", animal, free)
+	}
+}
+
+func TestFreeVirionsDieProportion(t *testing.T) {
+	die := func(prop float64) uint64 {
+		s := &Simulation{Cells: []Cell{{FreeVirions: 1000}}}
+		s.Parameters.Die = DieParams{MeanProp: prop}
+		EventFreeVirionsDie(s)
+		return s.Cells[0].FreeVirions
+	}
+	if free := die(0); free != 1000 {
+		t.Errorf("proportion 0: %d free virions left, want 1000", free)
+	}
+	// Random rounding can move the result by one.
+	if free := die(0.25); free < 749 || free > 751 {
+		t.Errorf("proportion 0.25: %d free virions left, want about 750", free)
+	}
+	if free := die(2); free != 0 {
+		t.Errorf("proportion over 1: %d free virions left, want 0", free)
+	}
+}
+
+func TestFreeVirionsDieLeavesAnimalsAlone(t *testing.T) {
+	s := &Simulation{Cells: []Cell{
+		{Animals: []Animal{{Virions: 10_000}, {}}, FreeVirions: 5000},
+		{Animals: []Animal{{Virions: 777}}},
+	}}
+	// The large sd makes some draws exceed 1, which must not kill too many.
+	s.Parameters.Die = DieParams{MeanProp: 0.3, SdProp: 0.5}
+	for i := range 100 {
+		free := s.Cells[0].FreeVirions
+		EventFreeVirionsDie(s)
+		if got := s.Cells[0].FreeVirions; got > free {
+			t.Fatalf("after death %d the free virions rose from %d to %d", i+1, free, got)
+		}
+	}
+	if s.Cells[0].FreeVirions == 5000 {
+		t.Error("nothing died")
+	}
+	if a := s.Cells[0].Animals; a[0].Virions != 10_000 || a[1].Virions != 0 {
+		t.Errorf("the animals have %d and %d virions, want 10000 and 0", a[0].Virions, a[1].Virions)
+	}
+	if v := s.Cells[1].Animals[0].Virions; v != 777 {
+		t.Errorf("the animal in the cell with no free virions has %d, want 777", v)
+	}
+}
+
+// growOnce returns the virions of one animal after one growth event.
+func growOnce(start uint64, p GrowParams) uint64 {
+	s := &Simulation{Cells: []Cell{{Animals: []Animal{{Virions: start}}}}}
+	s.Parameters.Grow = p
+	EventAnimalVirionsGrow(s)
+	return s.Cells[0].Animals[0].Virions
+}
+
+func TestGrowLogistic(t *testing.T) {
+	const max = 1_000_000
+	for _, tt := range []struct {
+		name       string
+		start      uint64
+		prop       float64
+		lo, hi     uint64
+		wantExact  bool
+		wantResult uint64
+	}{
+		{name: "no growth", start: 1000, prop: 0, wantExact: true, wantResult: 1000},
+		// Far below the ceiling the growth is about 1+prop.
+		{name: "well below the ceiling", start: 1000, prop: 0.5, lo: 1494, hi: 1500},
+		// Half way up, logistic growth is halved: 1 + 0.5*0.5.
+		{name: "half way up", start: max / 2, prop: 0.5, lo: 624_000, hi: 625_000},
+		{name: "at the ceiling", start: max, prop: 0.5, wantExact: true, wantResult: max},
+		// Above the ceiling the growth term is negative, so it shrinks.
+		{name: "above the ceiling", start: 2 * max, prop: 0.5, lo: 0, hi: max},
+		{name: "uninfected", start: 0, prop: 0.5, wantExact: true, wantResult: 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := growOnce(tt.start, GrowParams{MeanProp: tt.prop, MaxVirions: max})
+			if tt.wantExact {
+				if got != tt.wantResult {
+					t.Errorf("got %d virions, want %d", got, tt.wantResult)
+				}
+			} else if got < tt.lo || got > tt.hi {
+				t.Errorf("got %d virions, want %d to %d", got, tt.lo, tt.hi)
+			}
+		})
+	}
+}
+
+// A small load must grow despite the rounding to whole virions.
+func TestGrowSmallLoad(t *testing.T) {
+	p := GrowParams{MeanProp: 0.1, MaxVirions: 1_000_000}
+	grown := 0
+	for range 1000 {
+		if growOnce(1, p) > 1 {
+			grown++
+		}
+	}
+	// Each animal grows to 1.1, so it rounds up about a tenth of the time.
+	if grown < 60 || grown > 140 {
+		t.Errorf("%d of 1000 animals with one virion grew, want about 100", grown)
+	}
+}
+
+// Repeated growth must approach the ceiling without ever passing it.
+func TestGrowNeverExceedsMax(t *testing.T) {
+	const max = 10_000
+	s := &Simulation{Cells: []Cell{{Animals: []Animal{{Virions: 1}, {Virions: max / 2}, {}}}}}
+	// The large sd makes some draws far exceed the mean.
+	s.Parameters.Grow = GrowParams{MeanProp: 1, SdProp: 2, MaxVirions: max}
+	for i := range 100 {
+		EventAnimalVirionsGrow(s)
+		for j, a := range s.Cells[0].Animals {
+			if a.Virions > max {
+				t.Fatalf("after growth %d animal %d has %d virions, want at most %d", i+1, j, a.Virions, max)
+			}
+		}
+	}
+	if v := s.Cells[0].Animals[0].Virions; v < max/2 {
+		t.Errorf("the animal that started with one virion has %d, want it near %d", v, max)
+	}
+	if v := s.Cells[0].Animals[2].Virions; v != 0 {
+		t.Errorf("the uninfected animal has %d virions, want 0", v)
+	}
+}
+
+// Clearing every infected animal is the documented meaning of a ceiling of 0.
+func TestGrowZeroMaxClears(t *testing.T) {
+	if got := growOnce(1000, GrowParams{MeanProp: 0.5, MaxVirions: 0}); got != 0 {
+		t.Errorf("got %d virions, want 0", got)
+	}
+}
+
+// clearOnce returns one animal after one clearing event.
+func clearOnce(start uint64, prop float64) Animal {
+	s := &Simulation{Cells: []Cell{{Animals: []Animal{{Virions: start, timeStepsInfected: 4}}}}}
+	s.Parameters.Clear = ClearParams{MeanProp: prop}
+	EventAnimalVirionsDie(s)
+	return s.Cells[0].Animals[0]
+}
+
+func TestAnimalVirionsDieProportion(t *testing.T) {
+	if a := clearOnce(1000, 0); a.Virions != 1000 {
+		t.Errorf("proportion 0: %d virions left, want 1000", a.Virions)
+	}
+	// Random rounding can move the result by one.
+	if a := clearOnce(1000, 0.25); a.Virions < 749 || a.Virions > 751 {
+		t.Errorf("proportion 0.25: %d virions left, want about 750", a.Virions)
+	}
+	if a := clearOnce(1000, 2); a.Virions != 0 {
+		t.Errorf("proportion over 1: %d virions left, want 0", a.Virions)
+	}
+}
+
+// An animal that loses its last virion has recovered; one that keeps any has not.
+func TestAnimalVirionsDieRecovery(t *testing.T) {
+	if a := clearOnce(1000, 2); a.recovered != 1 || a.timeStepsInfected != 0 {
+		t.Errorf("a cleared animal has recovered %g and %d time steps infected, want 1 and 0",
+			a.recovered, a.timeStepsInfected)
+	}
+	if a := clearOnce(1000, 0.25); a.recovered != 0 || a.timeStepsInfected != 4 {
+		t.Errorf("a still infected animal has recovered %g and %d time steps infected, want 0 and 4",
+			a.recovered, a.timeStepsInfected)
+	}
+}
+
+func TestAnimalVirionsDieLeavesTheCellAlone(t *testing.T) {
+	s := &Simulation{Cells: []Cell{
+		{Animals: []Animal{{Virions: 10_000}, {}}, FreeVirions: 5000},
+	}}
+	// The large sd makes some draws exceed 1, which must not clear too much.
+	s.Parameters.Clear = ClearParams{MeanProp: 0.3, SdProp: 0.5}
+	for i := range 100 {
+		virions := s.Cells[0].Animals[0].Virions
+		EventAnimalVirionsDie(s)
+		if got := s.Cells[0].Animals[0].Virions; got > virions {
+			t.Fatalf("after clearing %d the animal's virions rose from %d to %d", i+1, virions, got)
+		}
+	}
+	if a := s.Cells[0].Animals[0]; a.Virions != 0 || a.recovered != 1 {
+		t.Errorf("after 100 clearings the animal has %d virions and recovered %g, want 0 and 1",
+			a.Virions, a.recovered)
+	}
+	if free := s.Cells[0].FreeVirions; free != 5000 {
+		t.Errorf("the cell has %d free virions, want 5000: clearing does not shed them", free)
+	}
+	if a := s.Cells[0].Animals[1]; a.Virions != 0 || a.recovered != 0 {
+		t.Errorf("the uninfected animal has %d virions and recovered %g, want 0 and 0",
+			a.Virions, a.recovered)
+	}
+}
+
+// A recovered animal cannot be infected, however many free virions there are.
+func TestRecoveredAnimalsAreImmune(t *testing.T) {
+	const n = 1000
+	animals := make([]Animal, n)
+	for i := range animals {
+		animals[i].recovered = 1
+	}
+	s := &Simulation{Cells: []Cell{{Animals: animals, FreeVirions: 1_000_000}}}
+	s.Parameters.Infect = InfectParams{K: 0, MeanVirions: 1000} // risk 1 without immunity
+	EventVirionsIntoAnimals(s)
+	if got := s.Analyze().AnimalsInfected; got != 0 {
+		t.Errorf("%d recovered animals were infected, want 0", got)
+	}
+}
+
+// spreadGrid returns a simulation whose grid has free virions in one cell.
+func spreadGrid(rows, cols, row, col int, virions uint64, prop float64) *Simulation {
+	s := &Simulation{Cells: make([]Cell, rows*cols)}
+	s.Parameters.Sim.Rows, s.Parameters.Sim.Cols = rows, cols
+	s.Parameters.Spread = SpreadParams{MeanProp: prop}
+	s.Cells[s.Index(row, col)].FreeVirions = virions
+	return s
+}
+
+// freeVirions totals the free virions of the grid.
+func freeVirions(s *Simulation) (total uint64) {
+	for _, cell := range s.Cells {
+		total += cell.FreeVirions
+	}
+	return total
+}
+
+// A cell away from the edges loses nothing off the grid, so the total holds.
+func TestSpreadConservesVirionsInTheMiddle(t *testing.T) {
+	s := spreadGrid(5, 5, 2, 2, 100_000, 0.3)
+	// The large sd makes some draws exceed 1, which must not move too much.
+	s.Parameters.Spread.SdProp = 0.5
+	for i := range 20 {
+		EventVirionsToNeighbouringCells(s)
+		// By the third event the virions have reached the edge and can be lost.
+		if i < 2 {
+			if got := freeVirions(s); got != 100_000 {
+				t.Fatalf("after event %d the grid holds %d virions, want 100000", i+1, got)
+			}
+		}
+	}
+	if got := freeVirions(s); got == 0 || got > 100_000 {
+		t.Errorf("the grid holds %d virions, want some but fewer than 100000", got)
+	}
+}
+
+func TestSpreadReachesTheEightNeighbours(t *testing.T) {
+	s := spreadGrid(5, 5, 2, 2, 800_000, 0.8)
+	EventVirionsToNeighbouringCells(s)
+	for row := range 5 {
+		for col := range 5 {
+			got := s.Cells[s.Index(row, col)].FreeVirions
+			neighbour := row >= 1 && row <= 3 && col >= 1 && col <= 3
+			switch {
+			case row == 2 && col == 2:
+				continue // the source, checked below
+			case neighbour && got == 0:
+				t.Errorf("neighbouring cell (%d,%d) got no virions", row, col)
+			case !neighbour && got != 0:
+				t.Errorf("cell (%d,%d) is not a neighbour but got %d virions", row, col, got)
+			}
+		}
+	}
+	// 80% of 800000 leaves, in eight shares of about 80000.
+	if got := s.Cells[s.Index(2, 2)].FreeVirions; got < 159_000 || got > 161_000 {
+		t.Errorf("the source kept %d virions, want about 160000", got)
+	}
+	if got := s.Cells[s.Index(1, 1)].FreeVirions; got < 79_000 || got > 81_000 {
+		t.Errorf("a neighbour got %d virions, want about 80000", got)
+	}
+}
+
+// A corner has three neighbours, so five of its eight shares are lost.
+func TestSpreadLosesVirionsOffTheGrid(t *testing.T) {
+	s := spreadGrid(5, 5, 0, 0, 800_000, 0.8)
+	EventVirionsToNeighbouringCells(s)
+	if got := freeVirions(s); got < 399_000 || got > 401_000 {
+		t.Errorf("the grid holds %d virions, want about 400000: five shares are lost", got)
+	}
+	if got := s.Cells[s.Index(0, 0)].FreeVirions; got < 159_000 || got > 161_000 {
+		t.Errorf("the corner kept %d virions, want about 160000: it loses every share", got)
+	}
+}
+
+// A one-cell grid has no neighbours at all, so everything that moves is lost.
+func TestSpreadOneCellGrid(t *testing.T) {
+	s := spreadGrid(1, 1, 0, 0, 1000, 1)
+	EventVirionsToNeighbouringCells(s)
+	if got := s.Cells[0].FreeVirions; got != 0 {
+		t.Errorf("the only cell has %d virions, want 0", got)
+	}
+}
+
+func TestSpreadNothingMovesAtZero(t *testing.T) {
+	s := spreadGrid(3, 3, 1, 1, 1000, 0)
+	EventVirionsToNeighbouringCells(s)
+	if got := s.Cells[s.Index(1, 1)].FreeVirions; got != 1000 {
+		t.Errorf("the source has %d virions, want 1000", got)
+	}
+	if got := freeVirions(s); got != 1000 {
+		t.Errorf("the grid holds %d virions, want 1000", got)
+	}
+}
+
+// Virions that arrive in a cell must not move on in the same event.
+func TestSpreadMovesOnlyOnce(t *testing.T) {
+	s := spreadGrid(3, 3, 0, 0, 800_000, 1)
+	EventVirionsToNeighbouringCells(s)
+	// Everything leaves (0,0); its three neighbours each get an eighth, and
+	// nothing they received may travel on to the cells beyond them.
+	if got := s.Cells[s.Index(2, 2)].FreeVirions; got != 0 {
+		t.Errorf("the far corner got %d virions in one event, want 0", got)
+	}
+	if got := s.Cells[s.Index(0, 1)].FreeVirions; got < 99_000 || got > 101_000 {
+		t.Errorf("a neighbour has %d virions, want about 100000", got)
+	}
+}
+
+// Spreading is about free virions and leaves those inside animals alone.
+func TestSpreadLeavesAnimalsAlone(t *testing.T) {
+	s := spreadGrid(3, 3, 1, 1, 1000, 0.5)
+	s.Cells[s.Index(1, 1)].Animals = []Animal{{Virions: 5000}}
+	EventVirionsToNeighbouringCells(s)
+	if got := s.Cells[s.Index(1, 1)].Animals[0].Virions; got != 5000 {
+		t.Errorf("the animal has %d virions, want 5000", got)
+	}
+}
+
+// transportGrid returns a one-row grid whose cells hold the given animals.
+func transportGrid(counts []int, p TransportParams) *Simulation {
+	s := &Simulation{Cells: make([]Cell, len(counts))}
+	s.Parameters.Sim.Rows, s.Parameters.Sim.Cols = 1, len(counts)
+	s.Parameters.Transport = p
+	for i, n := range counts {
+		s.Cells[i].Animals = make([]Animal, n)
+	}
+	return s
+}
+
+// animalCounts is the number of animals in each cell.
+func animalCounts(s *Simulation) []int {
+	counts := make([]int, len(s.Cells))
+	for i, cell := range s.Cells {
+		counts[i] = len(cell.Animals)
+	}
+	return counts
+}
+
+func TestTransportNothingMoves(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		counts []int
+		p      TransportParams
+	}{
+		{"no risk", []int{10, 10}, TransportParams{Risk: 0, MaxAnimals: 5}},
+		{"no animals may move", []int{10, 10}, TransportParams{Risk: 1, MaxAnimals: 0}},
+		{"one populated cell", []int{10, 0, 0}, TransportParams{Risk: 1, MaxAnimals: 5}},
+		{"one cell", []int{10}, TransportParams{Risk: 1, MaxAnimals: 5}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := transportGrid(tt.counts, tt.p)
+			EventAnimalsLongDistance(s)
+			if got := animalCounts(s); !slices.Equal(got, tt.counts) {
+				t.Errorf("the cells hold %v animals, want %v", got, tt.counts)
+			}
+		})
+	}
+}
+
+// At risk 1 every populated cell sends 1 to max_animals animals, and the empty
+// cells neither send nor receive.
+func TestTransportMovesWithinTheLimit(t *testing.T) {
+	const max = 4
+	for range 100 {
+		s := transportGrid([]int{20, 0, 20, 20}, TransportParams{Risk: 1, MaxAnimals: max})
+		EventAnimalsLongDistance(s)
+		counts := animalCounts(s)
+		if total := counts[0] + counts[1] + counts[2] + counts[3]; total != 60 {
+			t.Fatalf("the grid holds %d animals, want 60", total)
+		}
+		if counts[1] != 0 {
+			t.Fatalf("the empty cell received %d animals, want 0", counts[1])
+		}
+		// Each cell sends 1 to max and receives at most max from each of the
+		// other two.
+		for i, n := range counts {
+			if i == 1 {
+				continue
+			}
+			if n < 20-max || n > 20-1+2*max {
+				t.Fatalf("cell %d holds %d animals, want %d to %d", i, n, 20-max, 20-1+2*max)
+			}
+		}
+	}
+}
+
+// A cell cannot send more animals than it has.
+func TestTransportSmallCell(t *testing.T) {
+	for range 100 {
+		s := transportGrid([]int{1, 50}, TransportParams{Risk: 1, MaxAnimals: 20})
+		EventAnimalsLongDistance(s)
+		if counts := animalCounts(s); counts[0] < 0 || counts[0]+counts[1] != 51 {
+			t.Fatalf("the cells hold %v animals, want 51 in all", counts)
+		}
+	}
+}
+
+// Moved animals carry their infection, immunity and infection clock with them.
+func TestTransportCarriesInfection(t *testing.T) {
+	s := transportGrid([]int{3, 3}, TransportParams{Risk: 1, MaxAnimals: 3})
+	for i := range s.Cells[0].Animals {
+		s.Cells[0].Animals[i] = Animal{Virions: 500, recovered: 0.5, timeStepsInfected: 2}
+	}
+	EventAnimalsLongDistance(s)
+	moved := 0
+	for _, cell := range s.Cells {
+		for _, a := range cell.Animals {
+			if a.Virions == 0 {
+				continue
+			}
+			if a.Virions != 500 || a.recovered != 0.5 || a.timeStepsInfected != 2 {
+				t.Fatalf("an animal has %+v, want 500 virions, 0.5 recovered and 2 time steps", a)
+			}
+		}
+	}
+	for _, a := range s.Cells[1].Animals {
+		if a.Virions == 500 {
+			moved++
+		}
+	}
+	if moved == 0 {
+		t.Error("no infected animal reached the other cell")
+	}
+	if got := s.Analyze().AnimalViralLoad; got != 1500 {
+		t.Errorf("the grid holds %d virions, want 1500", got)
+	}
+}
+
+// The animals that move are drawn from the whole cell, not just its first ones.
+func TestTransportChoosesAnimalsAtRandom(t *testing.T) {
+	// The infected animals are all at the back of the source cell.
+	const n, infected = 100, 50
+	moved, movedInfected := 0, 0
+	for range 200 {
+		s := transportGrid([]int{n, 1}, TransportParams{Risk: 1, MaxAnimals: 10})
+		for i := n - infected; i < n; i++ {
+			s.Cells[0].Animals[i].Virions = 1000
+		}
+		EventAnimalsLongDistance(s)
+		for _, a := range s.Cells[1].Animals {
+			moved++
+			if a.Virions > 0 {
+				movedInfected++
+			}
+		}
+	}
+	// Half the cell is infected, so about half of those moved should be.
+	if prop := float64(movedInfected) / float64(moved); prop < 0.4 || prop > 0.6 {
+		t.Errorf("%.2f of the moved animals were infected, want about 0.5", prop)
+	}
+}
+
+// Destinations must be spread over the other populated cells.
+func TestTransportDestinationsAreUniform(t *testing.T) {
+	const cells, events = 5, 2000
+	received := make([]int, cells)
+	for range events {
+		s := transportGrid([]int{20, 20, 20, 20, 20}, TransportParams{Risk: 1, MaxAnimals: 1})
+		counts := animalCounts(s)
+		EventAnimalsLongDistance(s)
+		for i, after := range animalCounts(s) {
+			// Every cell sends exactly one, so anything above that arrived.
+			received[i] += after - (counts[i] - 1)
+		}
+	}
+	// Each cell receives from the four others with risk 1/4, so about 2000.
+	for i, n := range received {
+		if n < 1800 || n > 2200 {
+			t.Errorf("cell %d received %d animals, want about %d", i, n, events)
+		}
+	}
+}
+
+// A cell never sends animals to itself: with two populated cells and one animal
+// each, both animals must swap cells.
+func TestTransportNeverSendsToItself(t *testing.T) {
+	for range 100 {
+		s := transportGrid([]int{1, 1}, TransportParams{Risk: 1, MaxAnimals: 1})
+		s.Cells[0].Animals[0].Virions = 1000
+		EventAnimalsLongDistance(s)
+		if len(s.Cells[0].Animals) != 1 || len(s.Cells[1].Animals) != 1 {
+			t.Fatalf("the cells hold %v animals, want one each", animalCounts(s))
+		}
+		if s.Cells[0].Animals[0].Virions != 0 || s.Cells[1].Animals[0].Virions != 1000 {
+			t.Fatal("the animals did not swap cells")
+		}
+	}
+}
+
+// An animal moved into a cell must not be moved on in the same event.
+func TestTransportMovesOnlyOnce(t *testing.T) {
+	// Only the first cell has animals to send; the other two can only receive.
+	for range 200 {
+		s := transportGrid([]int{10, 10, 10}, TransportParams{Risk: 1, MaxAnimals: 10})
+		for i := range s.Cells[0].Animals {
+			s.Cells[0].Animals[i].Virions = 1000
+		}
+		EventAnimalsLongDistance(s)
+		// The infected animals all started in cell 0, so they can be in at
+		// most one other cell: two hops would need a second move.
+		cellsWithInfected := 0
+		for _, cell := range s.Cells {
+			for _, a := range cell.Animals {
+				if a.Virions > 0 {
+					cellsWithInfected++
+					break
+				}
+			}
+		}
+		if cellsWithInfected > 2 {
+			t.Fatalf("infected animals are in %d cells, want at most 2", cellsWithInfected)
+		}
+	}
+}
+
+func TestAnimalsDieAllOrNone(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		p         DeathParams
+		wantAlive int
+		wantFree  uint64
+	}{
+		{"nobody dies", DeathParams{}, 3, 100},
+		{"everybody dies", DeathParams{Risk: 1}, 0, 100 + 1000 + 2000},
+		// Only the infected run the extra risk.
+		{"only the infected die", DeathParams{RiskInfected: 1}, 1, 100 + 1000 + 2000},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &Simulation{Cells: []Cell{{
+				Animals:     []Animal{{Virions: 1000}, {recovered: 1}, {Virions: 2000}},
+				FreeVirions: 100,
+			}}}
+			s.Parameters.Death = tt.p
+			EventAnimalsDie(s)
+			if got := len(s.Cells[0].Animals); got != tt.wantAlive {
+				t.Errorf("%d animals are alive, want %d", got, tt.wantAlive)
+			}
+			if got := len(s.Dead); got != 3-tt.wantAlive {
+				t.Errorf("%d animals are dead, want %d", got, 3-tt.wantAlive)
+			}
+			// The virions of the dead become free virions of their cell.
+			if got := s.Cells[0].FreeVirions; got != tt.wantFree {
+				t.Errorf("the cell has %d free virions, want %d", got, tt.wantFree)
+			}
+		})
+	}
+}
+
+// The risks must be the background one, plus the extra one for the infected.
+func TestAnimalsDieRisks(t *testing.T) {
+	const n = 100_000
+	infected := make([]Animal, n)
+	for i := range infected {
+		infected[i].Virions = 1000
+	}
+	s := &Simulation{Cells: []Cell{{Animals: infected}, {Animals: make([]Animal, n)}}}
+	s.Parameters.Death = DeathParams{Risk: 0.1, RiskInfected: 0.2}
+	EventAnimalsDie(s)
+	// The standard errors are about 0.0015 and 0.001.
+	for i, want := range []float64{0.3, 0.1} {
+		if prop := 1 - float64(len(s.Cells[i].Animals))/n; prop < want-0.01 || prop > want+0.01 {
+			t.Errorf("%g of the animals in cell %d died, want about %g", prop, i, want)
+		}
+	}
+}
+
+// The dead keep their state, and the survivors keep their order.
+func TestAnimalsDieKeepState(t *testing.T) {
+	s := &Simulation{Cells: []Cell{{Animals: []Animal{
+		{Virions: 1000, timeStepsInfected: 3}, // infected, dies
+		{recovered: 1},                        // recovered, lives
+		{Virions: 2000, timeStepsInfected: 5}, // infected, dies
+		{recovered: 0.5},                      // lives
+	}}}}
+	s.Parameters.Death = DeathParams{RiskInfected: 1}
+	EventAnimalsDie(s)
+	want := []Animal{{recovered: 1}, {recovered: 0.5}}
+	if got := s.Cells[0].Animals; !slices.Equal(got, want) {
+		t.Errorf("the survivors are %+v, want %+v", got, want)
+	}
+	wantDead := []Animal{{Virions: 1000, timeStepsInfected: 3}, {Virions: 2000, timeStepsInfected: 5}}
+	if !slices.Equal(s.Dead, wantDead) {
+		t.Errorf("the dead are %+v, want %+v", s.Dead, wantDead)
+	}
+}
+
+// Deaths in one cell must not touch another.
+func TestAnimalsDieCellByCell(t *testing.T) {
+	s := &Simulation{Cells: []Cell{
+		{Animals: []Animal{{Virions: 1000}}},
+		{Animals: []Animal{{}}, FreeVirions: 50},
+	}}
+	s.Parameters.Death = DeathParams{RiskInfected: 1}
+	EventAnimalsDie(s)
+	if got := len(s.Cells[0].Animals); got != 0 {
+		t.Errorf("the infected cell has %d animals, want 0", got)
+	}
+	if got := s.Cells[0].FreeVirions; got != 1000 {
+		t.Errorf("the infected cell has %d free virions, want 1000", got)
+	}
+	if got := len(s.Cells[1].Animals); got != 1 {
+		t.Errorf("the other cell has %d animals, want 1", got)
+	}
+	if got := s.Cells[1].FreeVirions; got != 50 {
+		t.Errorf("the other cell has %d free virions, want 50", got)
+	}
+}
+
+func TestAnimalsBirthNoneOrAll(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		risk float64
+		want int
+	}{
+		{"no births", 0, 3},
+		{"every animal gives birth", 1, 6},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &Simulation{Cells: []Cell{
+				{Animals: []Animal{{Virions: 1000}, {recovered: 1}, {}}},
+				{}, // empty, and must stay empty
+			}}
+			s.Parameters.Birth = BirthParams{Risk: tt.risk}
+			EventAnimalsBirth(s)
+			if got := len(s.Cells[0].Animals); got != tt.want {
+				t.Errorf("the cell has %d animals, want %d", got, tt.want)
+			}
+			if got := len(s.Cells[1].Animals); got != 0 {
+				t.Errorf("the empty cell has %d animals, want 0", got)
+			}
+		})
+	}
+}
+
+// The young are born uninfected, susceptible and with no infection clock, from
+// infected and recovered dams alike.
+func TestAnimalsBirthYoungAreSusceptible(t *testing.T) {
+	s := &Simulation{Cells: []Cell{{Animals: []Animal{
+		{Virions: 1000, timeStepsInfected: 4},
+		{recovered: 1},
+	}}}}
+	s.Parameters.Birth = BirthParams{Risk: 1}
+	EventAnimalsBirth(s)
+	young := s.Cells[0].Animals[2:]
+	if want := []Animal{{}, {}}; !slices.Equal(young, want) {
+		t.Errorf("the young are %+v, want %+v", young, want)
+	}
+	// The dams are unchanged, and still at the front.
+	if a := s.Cells[0].Animals[0]; a.Virions != 1000 || a.timeStepsInfected != 4 {
+		t.Errorf("the infected dam is %+v, want it unchanged", a)
+	}
+	if a := s.Cells[0].Animals[1]; a.recovered != 1 {
+		t.Errorf("the recovered dam is %+v, want it unchanged", a)
+	}
+}
+
+func TestAnimalsBirthRisk(t *testing.T) {
+	const n = 100_000
+	s := &Simulation{Cells: []Cell{{Animals: make([]Animal, n)}}}
+	s.Parameters.Birth = BirthParams{Risk: 0.1}
+	EventAnimalsBirth(s)
+	// The standard error is about 0.001.
+	if prop := float64(len(s.Cells[0].Animals)-n) / n; prop < 0.09 || prop > 0.11 {
+		t.Errorf("%g of the animals gave birth, want about 0.1", prop)
+	}
+}
+
+// At risk 1 a herd exactly doubles: the young may not breed in the same event.
+func TestAnimalsBirthYoungDoNotBreed(t *testing.T) {
+	s := &Simulation{Cells: []Cell{{Animals: make([]Animal, 50)}}}
+	s.Parameters.Birth = BirthParams{Risk: 1}
+	for i := range 5 {
+		EventAnimalsBirth(s)
+		if want := 50 << (i + 1); len(s.Cells[0].Animals) != want {
+			t.Fatalf("after event %d the cell has %d animals, want %d",
+				i+1, len(s.Cells[0].Animals), want)
+		}
 	}
 }
 

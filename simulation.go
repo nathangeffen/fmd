@@ -10,7 +10,10 @@ import (
 type Animal struct {
 	Virions           uint64
 	timeStepsInfected int
-	recovering        bool
+	// recovered is immunity, from 0, fully susceptible, to 1, immune. Clearing
+	// an infection sets it to 1. A later event will lower it over time, so that
+	// an animal becomes susceptible again by degrees.
+	recovered float64
 }
 
 type Cell struct {

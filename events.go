@@ -18,22 +18,19 @@ import (
 // run, and when.
 type Event func(s *Simulation)
 
-// eventsByName holds every event that a configuration file can use.
-//
-// Still to be written:
-//
-//	EventFreeVirionsDie (see below)
-//	AnimalVirionsGrow
-//	AnimalVirionsDie
-//	VirionsToNeighbouringCells
-//	VirionsLongDistance, e.g. by transport
-//	AnimalsDie
-//	AnimalsBirth
-//	Cure animals
+// eventsByName holds every event that a configuration file can use. An event
+// that is written but not in this map cannot be named in a configuration file.
 var eventsByName = map[string]Event{
-	"EventLeakVirionsFromAnimals": EventLeakVirionsFromAnimals,
-	"EventVirionsIntoAnimals":     EventVirionsIntoAnimals,
-	"EventReport":                 EventReport,
+	"EventLeakVirionsFromAnimals":     EventLeakVirionsFromAnimals,
+	"EventVirionsIntoAnimals":         EventVirionsIntoAnimals,
+	"EventFreeVirionsDie":             EventFreeVirionsDie,
+	"EventAnimalVirionsGrow":          EventAnimalVirionsGrow,
+	"EventAnimalVirionsDie":           EventAnimalVirionsDie,
+	"EventVirionsToNeighbouringCells": EventVirionsToNeighbouringCells,
+	"EventAnimalsLongDistance":        EventAnimalsLongDistance,
+	"EventAnimalsDie":                 EventAnimalsDie,
+	"EventAnimalsBirth":               EventAnimalsBirth,
+	"EventReport":                     EventReport,
 }
 
 // events returns the events in list, the value of the variable called name.
@@ -103,7 +100,9 @@ func EventVirionsIntoAnimals(s *Simulation) {
 		risk := float64(cell.FreeVirions) / (float64(cell.FreeVirions) + float64(p.K))
 		for i := range cell.Animals {
 			animal := &cell.Animals[i]
-			if animal.Virions == 0 && rand.Float64() < risk {
+			// Immunity lowers the risk in proportion; an animal that has fully
+			// recovered cannot be infected at all.
+			if animal.Virions == 0 && rand.Float64() < risk*(1-animal.recovered) {
 				animal.Virions = toVirions(lnVirions.Rand())
 			}
 		}
@@ -119,9 +118,271 @@ type DieParams struct {
 func (p *DieParams) Name() string { return "die" }
 func (p *DieParams) Params() any  { return p }
 
-// EventFreeVirionsDie: free virions in a cell die. Not implemented yet, so it is
-// not in eventsByName, but its variables can already be set.
-func EventFreeVirionsDie(s *Simulation) {}
+// EventFreeVirionsDie: free virions in a cell die, a proportion of them drawn
+// for each cell from the lognormal with die.mean_prop and die.sd_prop.
+func EventFreeVirionsDie(s *Simulation) {
+	p := &s.Parameters.Die
+	lnDie := NewLogNormal(p.MeanProp, p.SdProp)
+	for c := range s.Cells {
+		cell := &s.Cells[c]
+		if cell.FreeVirions == 0 {
+			continue
+		}
+		prop := min(lnDie.Rand(), 1) // a lognormal draw can exceed 1
+		// Always rounding down would leave the last few virions alive for ever.
+		virions := roundRandomly(prop * float64(cell.FreeVirions))
+		cell.FreeVirions -= min(virions, cell.FreeVirions) // float64 can round up
+	}
+}
+
+// GrowParams are the variables of EventAnimalVirionsGrow.
+type GrowParams struct {
+	MeanProp   float64 `cfg:"mean_prop" default:"0.5" help:"mean proportion an infected animal's virions grow by per time step at a low viral load"`
+	SdProp     float64 `cfg:"sd_prop" default:"0.1" help:"sd of proportion an infected animal's virions grow by per time step at a low viral load"`
+	MaxVirions float64 `cfg:"max_virions" default:"1_000_000_000" help:"most virions an animal can carry"`
+}
+
+func (p *GrowParams) Name() string { return "grow" }
+func (p *GrowParams) Params() any  { return p }
+
+// EventAnimalVirionsGrow: the virions in an infected animal multiply
+// logistically, by a proportion drawn for each animal: growth slows as the
+// animal fills up, and never takes it past grow.max_virions. An animal already
+// over that, which only its initial viral load can put it, shrinks towards it.
+// An animal with no virions is not infected and gains none, and setting
+// grow.max_virions to 0 clears every infected animal.
+func EventAnimalVirionsGrow(s *Simulation) {
+	p := &s.Parameters.Grow
+	lnGrow := NewLogNormal(p.MeanProp, p.SdProp)
+	maxVirions := toVirions(p.MaxVirions)
+	for c := range s.Cells {
+		cell := &s.Cells[c]
+		for i := range cell.Animals {
+			animal := &cell.Animals[i]
+			if animal.Virions == 0 {
+				continue
+			}
+			v := float64(animal.Virions)
+			// Always rounding down would stop a small load from ever growing.
+			grown := roundRandomly(v + lnGrow.Rand()*v*(1-v/p.MaxVirions))
+			// A large draw can still overshoot the ceiling.
+			animal.Virions = min(grown, maxVirions)
+		}
+	}
+}
+
+// ClearParams are the variables of EventAnimalVirionsDie.
+type ClearParams struct {
+	MeanProp float64 `cfg:"mean_prop" default:"0.1" help:"mean proportion of an animal's virions cleared per time step"`
+	SdProp   float64 `cfg:"sd_prop" default:"0.01" help:"sd of proportion of an animal's virions cleared per time step"`
+}
+
+func (p *ClearParams) Name() string { return "clear" }
+func (p *ClearParams) Params() any  { return p }
+
+// EventAnimalVirionsDie: an infected animal's immune system kills some of its
+// virions, a proportion drawn for each animal. An animal left with none has
+// recovered: it is no longer infected, and its immunity is set to 1, so that
+// EventVirionsIntoAnimals cannot infect it again until something lowers it.
+func EventAnimalVirionsDie(s *Simulation) {
+	p := &s.Parameters.Clear
+	lnClear := NewLogNormal(p.MeanProp, p.SdProp)
+	for c := range s.Cells {
+		cell := &s.Cells[c]
+		for i := range cell.Animals {
+			animal := &cell.Animals[i]
+			if animal.Virions == 0 {
+				continue
+			}
+			prop := min(lnClear.Rand(), 1) // a lognormal draw can exceed 1
+			// Always rounding down would leave the last few virions alive for ever.
+			virions := roundRandomly(prop * float64(animal.Virions))
+			animal.Virions -= min(virions, animal.Virions) // float64 can round up
+			if animal.Virions == 0 {
+				animal.recovered = 1
+				animal.timeStepsInfected = 0
+			}
+		}
+	}
+}
+
+// SpreadParams are the variables of EventVirionsToNeighbouringCells.
+type SpreadParams struct {
+	MeanProp float64 `cfg:"mean_prop" default:"0.05" help:"mean proportion of a cell's free virions that move to its neighbours per time step"`
+	SdProp   float64 `cfg:"sd_prop" default:"0.01" help:"sd of proportion of a cell's free virions that move to its neighbours per time step"`
+}
+
+func (p *SpreadParams) Name() string { return "spread" }
+func (p *SpreadParams) Params() any  { return p }
+
+// EventVirionsToNeighbouringCells: free virions move to the eight cells
+// surrounding their own, a proportion drawn for each cell and divided equally
+// between the eight. The grid does not wrap: beyond its edge is ocean or another
+// country, so a cell on an edge loses the shares that have nowhere to go, and
+// the virions in them leave the simulation. Every cell moves the virions it held
+// at the start of the event, so none moves twice.
+func EventVirionsToNeighbouringCells(s *Simulation) {
+	p := &s.Parameters.Spread
+	lnSpread := NewLogNormal(p.MeanProp, p.SdProp)
+	cols := s.Parameters.Sim.Cols
+	arrived := make([]uint64, len(s.Cells)) // added once every cell has moved
+	for c := range s.Cells {
+		cell := &s.Cells[c]
+		if cell.FreeVirions == 0 {
+			continue
+		}
+		prop := min(lnSpread.Rand(), 1) // a lognormal draw can exceed 1
+		// Always rounding down would leave a small number of virions where
+		// they are for ever.
+		budget := min(roundRandomly(prop*float64(cell.FreeVirions)), cell.FreeVirions)
+		share := float64(budget) / 8
+		row, col := c/cols, c%cols
+		for dRow := -1; dRow <= 1; dRow++ {
+			for dCol := -1; dCol <= 1; dCol++ {
+				if dRow == 0 && dCol == 0 {
+					continue
+				}
+				// Rounding each share keeps the average right; the budget keeps
+				// the total from exceeding what the cell has.
+				moving := min(roundRandomly(share), budget)
+				budget -= moving
+				cell.FreeVirions -= moving
+				r, n := row+dRow, col+dCol
+				if r < 0 || r >= s.Parameters.Sim.Rows || n < 0 || n >= cols {
+					continue // off the grid, so the virions are lost
+				}
+				arrived[s.Index(r, n)] += moving
+			}
+		}
+	}
+	for c := range s.Cells {
+		s.Cells[c].FreeVirions += arrived[c]
+	}
+}
+
+// TransportParams are the variables of EventAnimalsLongDistance.
+type TransportParams struct {
+	Risk       float64 `cfg:"risk" default:"0.001" help:"risk per time step that animals are moved from a cell to a distant one"`
+	MaxAnimals int     `cfg:"max_animals" default:"10" help:"most animals moved at once; the number is uniform from 1 to this"`
+}
+
+func (p *TransportParams) Name() string { return "transport" }
+func (p *TransportParams) Params() any  { return p }
+
+// EventAnimalsLongDistance: animals are moved from one cell to another anywhere
+// in the grid, as livestock are by their owners, carrying their infection with
+// them. Each cell with animals runs transport.risk once per time step; the
+// number moved is uniform from 1 to transport.max_animals, and no more than the
+// cell holds; the animals are chosen at random; and the destination is any other
+// cell that has animals, chosen uniformly. Free virions stay where they are.
+// Nothing moves if no other cell has animals, or if transport.max_animals is 0.
+// The animals that arrive in a cell cannot be moved on in the same event.
+func EventAnimalsLongDistance(s *Simulation) {
+	p := &s.Parameters.Transport
+	if p.MaxAnimals < 1 {
+		return
+	}
+	// The cells that have animals now. Taking them before anything moves keeps
+	// a cell that is emptied during the event from being skipped as a source
+	// and keeps the arrivals from making a new destination.
+	var populated []int
+	for c, cell := range s.Cells {
+		if len(cell.Animals) > 0 {
+			populated = append(populated, c)
+		}
+	}
+	if len(populated) < 2 {
+		return // there is nowhere for animals to go
+	}
+	arrived := make([][]Animal, len(s.Cells)) // added once every cell has moved
+	for i, c := range populated {
+		cell := &s.Cells[c]
+		if len(cell.Animals) == 0 || rand.Float64() >= p.Risk {
+			continue
+		}
+		// Every other populated cell is as likely a destination as any: draw
+		// from the list with this cell left out.
+		j := rand.IntN(len(populated) - 1)
+		if j >= i {
+			j++
+		}
+		dest := populated[j]
+		n := min(1+rand.IntN(p.MaxAnimals), len(cell.Animals))
+		// Choosing at random matters: an initial population is not shuffled, so
+		// the infected animals of a cell can all be at the front.
+		rand.Shuffle(len(cell.Animals), func(i, j int) {
+			cell.Animals[i], cell.Animals[j] = cell.Animals[j], cell.Animals[i]
+		})
+		arrived[dest] = append(arrived[dest], cell.Animals[:n]...)
+		cell.Animals = cell.Animals[n:]
+	}
+	for c, animals := range arrived {
+		s.Cells[c].Animals = append(s.Cells[c].Animals, animals...)
+	}
+}
+
+// DeathParams are the variables of EventAnimalsDie.
+type DeathParams struct {
+	Risk         float64 `cfg:"risk" default:"0.0005" help:"risk an animal dies per time step"`
+	RiskInfected float64 `cfg:"risk_infected" default:"0.01" help:"additional risk an infected animal dies per time step"`
+}
+
+func (p *DeathParams) Name() string { return "death" }
+func (p *DeathParams) Params() any  { return p }
+
+// EventAnimalsDie: animals die, infected ones at death.risk_infected above the
+// risk the rest run. The dead are removed from their cell and appended to
+// s.Dead, and the virions they carried become free virions of the cell: a
+// carcass is infectious, and from there the other events spread and decay them
+// as they do any other free virions.
+func EventAnimalsDie(s *Simulation) {
+	p := &s.Parameters.Death
+	for c := range s.Cells {
+		cell := &s.Cells[c]
+		alive := cell.Animals[:0] // the survivors, in their original order
+		for _, animal := range cell.Animals {
+			risk := p.Risk
+			if animal.Virions > 0 {
+				risk += p.RiskInfected
+			}
+			if rand.Float64() >= risk {
+				alive = append(alive, animal)
+				continue
+			}
+			cell.FreeVirions += animal.Virions
+			s.Dead = append(s.Dead, animal)
+		}
+		cell.Animals = alive
+	}
+}
+
+// BirthParams are the variables of EventAnimalsBirth.
+type BirthParams struct {
+	Risk float64 `cfg:"risk" default:"0.0005" help:"risk an animal gives birth per time step"`
+}
+
+func (p *BirthParams) Name() string { return "birth" }
+func (p *BirthParams) Params() any  { return p }
+
+// EventAnimalsBirth: animals give birth, adding animals to their own cell. Each
+// animal of the cell runs birth.risk, whether or not it is infected; there is no
+// vertical transmission, so the young have no virions, and none of their dam's
+// immunity either, which will be worth revisiting once immunity can wane. The
+// young born in a time step cannot themselves give birth in it. A cell with no
+// animals gains none: only EventAnimalsLongDistance can repopulate it.
+func EventAnimalsBirth(s *Simulation) {
+	p := &s.Parameters.Birth
+	for c := range s.Cells {
+		cell := &s.Cells[c]
+		born := 0
+		for range len(cell.Animals) { // the animals there before any are born
+			if rand.Float64() < p.Risk {
+				born++
+			}
+		}
+		cell.Animals = append(cell.Animals, make([]Animal, born)...)
+	}
+}
 
 // Output writes the state of one simulation as CSV rows.
 type Output struct {
