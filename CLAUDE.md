@@ -33,6 +33,7 @@ The files
 | `population.go` | the initial population, from `init.cell` lines or `init.random` |
 | `random.go` | `LogNormal` |
 | `main.go` | the worker pool: one worker per CPU over sample x run jobs |
+| `plot_curves.py` | epidemic curves from the CSV, with pandas and matplotlib |
 
 The state
 ---------
@@ -123,6 +124,20 @@ One CSV row per report: `sample`, `run`, `iteration`, `animals`,
 `mean_immunity`, `animals_vaccinating`, `deaths_infected`, `deaths_other`,
 then a column per drawn variable. The two death columns are running totals, so
 an iteration's deaths are the difference between two rows.
+
+Plotting
+--------
+
+`python3 plot_curves.py output2.csv -o curves.png` draws infected animals
+and infected cells against the day, every run faintly and the median over
+them solid, with `--log` for logarithmic axes. It reads the simulator's
+output as it stands: the configuration block is skipped as comments, and the
+runs may be in any order, since the workers write them as they finish. It
+needs `python3-pandas` and `python3-matplotlib`, and uses matplotlib's Agg
+backend, so it wants no display.
+
+Analysis belongs in Python, not in the Go. The CSV is the interface between
+the two, and should stay that way.
 
 Conventions worth keeping
 -------------------------
