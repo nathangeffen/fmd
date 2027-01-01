@@ -1032,6 +1032,38 @@ func TestImmunityWanesAtTheRightRate(t *testing.T) {
 	}
 }
 
+// The proportion is drawn once per cell, so a cell's animals stay together
+// while different cells drift apart.
+func TestImmunityWanesByCell(t *testing.T) {
+	const cells, perCell = 20, 50
+	s := &Simulation{Cells: make([]Cell, cells)}
+	for c := range s.Cells {
+		s.Cells[c].Animals = make([]Animal, perCell)
+		for i := range s.Cells[c].Animals {
+			s.Cells[c].Animals[i].immune = 1
+		}
+	}
+	s.Parameters.Wane = WaneParams{MeanProp: 0.1, SdProp: 0.03}
+	EventImmunityWanes(s)
+	seen := make(map[float32]bool, cells)
+	for c := range s.Cells {
+		first := s.Cells[c].Animals[0].immune
+		for i, animal := range s.Cells[c].Animals {
+			if animal.immune != first {
+				t.Fatalf("cell %d animal %d has immunity %g, want %g like the rest of its cell",
+					c, i, animal.immune, first)
+			}
+		}
+		seen[first] = true
+	}
+	// Twenty draws from a lognormal are not going to agree, so anything much
+	// below twenty distinct values means the draw is not per cell.
+	if len(seen) < cells-1 {
+		t.Errorf("%d cells waned by %d different proportions, want about %d",
+			cells, len(seen), cells)
+	}
+}
+
 // Once immunity has waned, the animal can be infected again.
 func TestWaningRestoresSusceptibility(t *testing.T) {
 	const n = 1000

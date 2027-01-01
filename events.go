@@ -532,18 +532,32 @@ func (p *WaneParams) Params() any  { return p }
 // Immunity wanes whether or not the animal is currently infected, and clearing
 // an infection sets it back to 1, so exposure tops it up. The decay approaches
 // 0 without reaching it: an animal with immunity 0.001 is all but susceptible.
+// The proportion is drawn once per cell, so every animal in a cell wanes by
+// the same amount on a given day. A draw per animal cost an exp for each of a
+// country's cattle every day, which made this the most expensive event in the
+// model, and it bought almost nothing: an animal's immunity after n days is a
+// product of n independent draws, so with wane.sd_prop 0.001 on a mean of
+// 0.005 two animals that cleared on the same day are about 1% apart after 100
+// of them. The spread that matters is the one between cells and between days,
+// and a draw per cell keeps that exactly.
 func EventImmunityWanes(s *Simulation) {
 	p := &s.Parameters.Wane
+	if p.MeanProp == 0 {
+		return // a mean of 0 makes every draw 0, so no immunity is lost
+	}
 	lnWane := NewLogNormal(p.MeanProp, p.SdProp)
 	for _, c := range s.populatedCells() {
 		cell := &s.Cells[c]
+		if len(cell.Animals) == 0 {
+			continue // a cell the set still names but that has gone quiet
+		}
+		prop := min(lnWane.Rand(), 1) // a lognormal draw can exceed 1
+		left := 1 - prop
 		for i := range cell.Animals {
 			animal := &cell.Animals[i]
-			if animal.immune == 0 {
-				continue
-			}
-			prop := min(lnWane.Rand(), 1) // a lognormal draw can exceed 1
-			animal.immune = float32(float64(animal.immune) * (1 - prop))
+			// Immunity of 0 is not worth a test of its own: multiplying it
+			// leaves it at 0, and nearly every animal has some to lose.
+			animal.immune = float32(float64(animal.immune) * left)
 		}
 	}
 }

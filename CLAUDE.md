@@ -70,7 +70,7 @@ becomes usable from a configuration file.
 | `EventVirionsIntoAnimals` | free virions infect susceptible animals at risk V/(V+k) | `infect` |
 | `EventAnimalsDie` | animals die, the infected at a higher risk, and a carcass's virions are left in the cell | `death` |
 | `EventAnimalsBirth` | a count of calves is drawn per cell, each born uninfected and with `birth.maternal_immunity` of its cell's mean immunity | `birth` |
-| `EventImmunityWanes` | immunity decays exponentially | `wane` |
+| `EventImmunityWanes` | immunity decays exponentially, by a proportion drawn once per cell | `wane` |
 | `EventVaccinateAnimals` | whole cells are vaccinated, immunity building over several steps | `vaccinate` |
 | `EventFreeVirionsDie` | free virions in a cell decay | `die` |
 | `EventReport` | writes a CSV row, every `sim.report_every` iterations | |
@@ -154,6 +154,11 @@ flaky tests have only shown up that way.
 Known simplifications
 ---------------------
 
+- Every animal in a cell loses the same proportion of its immunity on a
+  given day, because the proportion is drawn once per cell rather than once
+  per animal. Over a few days the difference between two per-animal
+  trajectories is already under a percent, and the draw was the most
+  expensive thing in the model.
 - Cattle leave the herd only by dying. There is no slaughter, so `death.risk`
   has to stand in for offtake as well if a herd is to stay the same size.
 - Vaccine-derived immunity wanes at the same rate as immunity from infection,
