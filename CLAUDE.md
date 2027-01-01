@@ -131,6 +131,12 @@ Conventions worth keeping
   `proportionOf` does the clamping, the scaling and the rounding in one place.
 - `roundRandomly` rounds up or down so that the mean is exact. Rounding down
   would leave the last few virions of a dying population alive for ever.
+- A risk that is the same for every animal and answers no nearly every time is
+  run with `skipper`, which draws the gap to the next yes rather than a number
+  for each animal. The gaps between successes of independent trials are
+  geometric, so it is the same distribution and not an approximation of it.
+  `EventAnimalsDie` uses it; births do not need it, since a count per cell
+  saves the walk over the animals as well.
 - Arrivals accumulate in a side buffer and are applied after the main loop, so
   nothing moves twice and visit order does not matter.
 - Per-simulation workspaces are allocated once, not per iteration. An

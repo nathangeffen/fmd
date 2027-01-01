@@ -402,18 +402,44 @@ func (p *DeathParams) Params() any  { return p }
 // other events spread and decay them as they do any other free virions. Nothing
 // is kept of an animal once it dies but the count of its death, in
 // s.DeathsInfected or s.DeathsOther.
+//
+// The risks are run as two independent chances rather than one: every animal
+// runs death.risk, and an infected animal runs a further chance on top of it,
+// the two together coming to the death.risk + death.risk_infected that an
+// infected animal has always run. Each is then a skipper, which draws the gap
+// to the next death instead of a number for every animal, and a day of deaths
+// costs about ten thousand draws rather than twelve million. A skipper runs
+// across the cells, not within one, since the animals are one long run of
+// trials however they are divided up.
+//
+// The walk over the animals stays, because the event has to see which are
+// infected and rebuild the cell without the dead.
+// extraRisk is the chance an animal needs on top of risk for the two together
+// to come to risk + more, which is what lets each of them be a skipper of its
+// own. A risk of 1 leaves nothing for the second chance to add.
+func extraRisk(risk, more float64) float64 {
+	if risk >= 1 {
+		return 0
+	}
+	return more / (1 - risk)
+}
+
 func EventAnimalsDie(s *Simulation) {
 	p := &s.Parameters.Death
+	base := newSkipper(p.Risk)
+	extra := newSkipper(extraRisk(p.Risk, p.RiskInfected))
 	for _, c := range s.populatedCells() {
 		cell := &s.Cells[c]
 		alive := cell.Animals[:0] // the survivors, in their original order
 		for _, animal := range cell.Animals {
-			risk := p.Risk
+			dies := base.next()
 			infected := animal.Virions > 0
-			if infected {
-				risk += p.RiskInfected
+			// Always taken for an infected animal, whatever the first chance
+			// said, so that the two chances stay independent of each other.
+			if infected && extra.next() {
+				dies = true
 			}
-			if rand.Float64() >= risk {
+			if !dies {
 				alive = append(alive, animal)
 				continue
 			}

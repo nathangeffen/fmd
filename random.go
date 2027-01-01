@@ -36,3 +36,54 @@ func LogNormalFromInterval(lo, hi float64) LogNormal {
 func (l LogNormal) Rand() float64 {
 	return math.Exp(l.mu + l.sigma*rand.NormFloat64())
 }
+
+// skipper draws how many trials to pass over before the next one succeeds,
+// when every trial succeeds with the same probability. The gaps between the
+// successes of independent trials are geometrically distributed, so a single
+// draw covers a whole run of failures: at a risk of 0.0008 it passes over
+// 1,250 trials on average rather than drawing for each of them. A run of
+// trials taken this way has exactly the distribution of the same trials taken
+// one at a time, so it is the same model, not an approximation of it.
+//
+// It is worth it only where the risk is the same for every trial and most of
+// the draws would say no. EventAnimalsDie uses it for twelve million animals
+// a day, of which about ten thousand die.
+type skipper struct {
+	logq float64 // log(1 - risk), which is negative, or 0 if none
+	left int     // trials still to pass over before the next success
+	none bool    // a risk of 0: no trial ever succeeds
+}
+
+// newSkipper returns a skipper for trials that succeed with probability risk,
+// which is clamped to between 0 and 1.
+func newSkipper(risk float64) skipper {
+	risk = min(max(risk, 0), 1)
+	if risk == 0 {
+		return skipper{none: true}
+	}
+	s := skipper{logq: math.Log(1 - risk)}
+	s.left = s.gap()
+	return s
+}
+
+// gap draws the number of trials to pass over before the next success. At a
+// risk of 1, log(1-risk) is -Inf and the gap is always 0, so every trial
+// succeeds.
+func (s *skipper) gap() int {
+	// 1 - rand is above 0, so its logarithm is finite. The cap matters only
+	// for a risk so small that no population could reach the next success.
+	return int(min(math.Log(1-rand.Float64())/s.logq, math.MaxInt32))
+}
+
+// next reports whether this trial succeeds, and moves on to the next one.
+func (s *skipper) next() bool {
+	switch {
+	case s.none:
+		return false
+	case s.left > 0:
+		s.left--
+		return false
+	}
+	s.left = s.gap()
+	return true
+}
