@@ -18,7 +18,7 @@ that spread off the edge are lost.
 
 The code is one `main` package, Go 1.2x, no dependencies but `go-arg`.
 
-Running it: `go run . example2.conf`, which writes CSV to stdout, the
+Running it: `go run . quick.conf`, which writes CSV to stdout, the
 configuration and start time first as `#` comments.
 
 The files
@@ -104,10 +104,12 @@ variable means adding a field and nothing else. `Groups()` lists every group.
 The population comes from either `init.cell` lines or all of the
 `init.random` variables, never both and never neither.
 
-The examples: `example1.conf` is a 50x50 sweep with every drawable parameter
-given an interval, `example2.conf` is South Africa at 1.5 km with 12 million
-cattle, `example3.conf` the same at 160 m. The last needs about 4.2 GB per
-worker and will not run on a small machine.
+The examples: `quick.conf` is the one to try things on, South Africa at
+1.5 km shrunk to a 300x300 grid and run twelve times, which takes well under
+a minute; `sweep.conf` is a 50x50 grid with every drawable parameter given an
+interval, 30 samples of 10 runs; `sa-1500m.conf` is South Africa at 1.5 km
+with 12 million cattle; and `sa-160m.conf` is the same country at 160 m,
+which needs about 4.2 GB per worker and will not run on a small machine.
 
 Output
 ------
@@ -128,7 +130,7 @@ an iteration's deaths are the difference between two rows.
 Plotting
 --------
 
-`python3 plot_curves.py output2.csv -o curves.png` draws infected animals
+`python3 plot_curves.py output.csv -o curves.png` draws infected animals
 and infected cells against the day, every run faintly and the median over
 them solid, with `--log` for logarithmic axes. It reads the simulator's
 output as it stands: the configuration block is skipped as comments, and the
