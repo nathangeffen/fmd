@@ -38,7 +38,7 @@ func TestLeakConservesVirions(t *testing.T) {
 		for i, cell := range s.Cells {
 			totals[i] = cell.FreeVirions
 			for _, a := range cell.Animals {
-				totals[i] += a.Virions
+				totals[i] += uint64(a.Virions)
 			}
 		}
 		return totals
@@ -63,7 +63,7 @@ func TestLeakConservesVirions(t *testing.T) {
 }
 
 func TestLeakProportion(t *testing.T) {
-	leak := func(prop float64) (animal, free uint64) {
+	leak := func(prop float64) (animal uint32, free uint64) {
 		s := &Simulation{Cells: []Cell{{Animals: []Animal{{Virions: 1000}}}}}
 		s.Parameters.Leak = LeakParams{MeanProp: prop}
 		EventLeakVirionsFromAnimals(s)
@@ -126,7 +126,7 @@ func TestFreeVirionsDieLeavesAnimalsAlone(t *testing.T) {
 }
 
 // growOnce returns the virions of one animal after one growth event.
-func growOnce(start uint64, p GrowParams) uint64 {
+func growOnce(start uint32, p GrowParams) uint32 {
 	s := &Simulation{Cells: []Cell{{Animals: []Animal{{Virions: start}}}}}
 	s.Parameters.Grow = p
 	EventAnimalVirionsGrow(s)
@@ -137,11 +137,11 @@ func TestGrowLogistic(t *testing.T) {
 	const max = 1_000_000
 	for _, tt := range []struct {
 		name       string
-		start      uint64
+		start      uint32
 		prop       float64
-		lo, hi     uint64
+		lo, hi     uint32
 		wantExact  bool
-		wantResult uint64
+		wantResult uint32
 	}{
 		{name: "no growth", start: 1000, prop: 0, wantExact: true, wantResult: 1000},
 		// Far below the ceiling the growth is about 1+prop.
@@ -205,13 +205,52 @@ func TestGrowNeverExceedsMax(t *testing.T) {
 
 // Clearing every infected animal is the documented meaning of a ceiling of 0.
 func TestGrowZeroMaxClears(t *testing.T) {
-	if got := growOnce(1000, GrowParams{MeanProp: 0.5, MaxVirions: 0}); got != 0 {
-		t.Errorf("got %d virions, want 0", got)
+	s := &Simulation{Cells: []Cell{{Animals: []Animal{{Virions: 1000}}}}}
+	s.Parameters.Grow = GrowParams{MeanProp: 0.5, MaxVirions: 0}
+	EventAnimalVirionsGrow(s)
+	if a := s.Cells[0].Animals[0]; a.Virions != 0 || a.immune != 1 {
+		t.Errorf("got %d virions and immunity %g, want 0 and 1", a.Virions, a.immune)
+	}
+}
+
+// An animal that sheds its last virions has recovered, exactly as one whose
+// immune system kills them has, and must not be left susceptible again.
+func TestLeakingEverythingClears(t *testing.T) {
+	const n = 1000
+	animals := make([]Animal, n)
+	for i := range animals {
+		animals[i].Virions = 1
+	}
+	s := &Simulation{Cells: []Cell{{Animals: animals}}}
+	// A proportion of 1 sheds everything, so every animal sheds its last virion.
+	s.Parameters.Leak = LeakParams{MeanProp: 1}
+	EventLeakVirionsFromAnimals(s)
+	for i, a := range s.Cells[0].Animals {
+		if a.Virions != 0 {
+			t.Fatalf("animal %d still has %d virions", i, a.Virions)
+		}
+		if a.immune != 1 {
+			t.Fatalf("animal %d shed everything and has immunity %g, want 1", i, a.immune)
+		}
+	}
+	if got := s.Cells[0].FreeVirions; got != n {
+		t.Errorf("the cell has %d free virions, want %d", got, n)
+	}
+}
+
+// An animal that sheds only some of its virions is still infected.
+func TestLeakingSomeDoesNotClear(t *testing.T) {
+	s := &Simulation{Cells: []Cell{{Animals: []Animal{{Virions: 1_000_000}}}}}
+	s.Parameters.Leak = LeakParams{MeanProp: 0.5}
+	EventLeakVirionsFromAnimals(s)
+	if a := s.Cells[0].Animals[0]; a.Virions == 0 || a.immune != 0 {
+		t.Errorf("the animal has %d virions and immunity %g, want some virions and 0",
+			a.Virions, a.immune)
 	}
 }
 
 // clearOnce returns one animal after one clearing event.
-func clearOnce(start uint64, prop float64) Animal {
+func clearOnce(start uint32, prop float64) Animal {
 	s := &Simulation{Cells: []Cell{{Animals: []Animal{{Virions: start, timeStepsInfected: 4}}}}}
 	s.Parameters.Clear = ClearParams{MeanProp: prop}
 	EventAnimalVirionsDie(s)
@@ -601,15 +640,17 @@ func TestTransportMovesOnlyOnce(t *testing.T) {
 
 func TestAnimalsDieAllOrNone(t *testing.T) {
 	for _, tt := range []struct {
-		name      string
-		p         DeathParams
-		wantAlive int
-		wantFree  uint64
+		name           string
+		p              DeathParams
+		wantAlive      int
+		wantFree       uint64
+		wantInfected   uint64 // deaths of infected animals
+		wantUninfected uint64 // deaths of the rest
 	}{
-		{"nobody dies", DeathParams{}, 3, 100},
-		{"everybody dies", DeathParams{Risk: 1}, 0, 100 + 1000 + 2000},
+		{"nobody dies", DeathParams{}, 3, 100, 0, 0},
+		{"everybody dies", DeathParams{Risk: 1}, 0, 100 + 1000 + 2000, 2, 1},
 		// Only the infected run the extra risk.
-		{"only the infected die", DeathParams{RiskInfected: 1}, 1, 100 + 1000 + 2000},
+		{"only the infected die", DeathParams{RiskInfected: 1}, 1, 100 + 1000 + 2000, 2, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := &Simulation{Cells: []Cell{{
@@ -621,12 +662,13 @@ func TestAnimalsDieAllOrNone(t *testing.T) {
 			if got := len(s.Cells[0].Animals); got != tt.wantAlive {
 				t.Errorf("%d animals are alive, want %d", got, tt.wantAlive)
 			}
-			if got := len(s.Dead); got != 3-tt.wantAlive {
-				t.Errorf("%d animals are dead, want %d", got, 3-tt.wantAlive)
-			}
 			// The virions of the dead become free virions of their cell.
 			if got := s.Cells[0].FreeVirions; got != tt.wantFree {
 				t.Errorf("the cell has %d free virions, want %d", got, tt.wantFree)
+			}
+			if s.DeathsInfected != tt.wantInfected || s.DeathsOther != tt.wantUninfected {
+				t.Errorf("%d infected and %d other animals died, want %d and %d",
+					s.DeathsInfected, s.DeathsOther, tt.wantInfected, tt.wantUninfected)
 			}
 		})
 	}
@@ -650,7 +692,7 @@ func TestAnimalsDieRisks(t *testing.T) {
 	}
 }
 
-// The dead keep their state, and the survivors keep their order.
+// The survivors keep their order, and nothing of the dead is kept.
 func TestAnimalsDieKeepState(t *testing.T) {
 	s := &Simulation{Cells: []Cell{{Animals: []Animal{
 		{Virions: 1000, timeStepsInfected: 3}, // infected, dies
@@ -664,9 +706,31 @@ func TestAnimalsDieKeepState(t *testing.T) {
 	if got := s.Cells[0].Animals; !slices.Equal(got, want) {
 		t.Errorf("the survivors are %+v, want %+v", got, want)
 	}
-	wantDead := []Animal{{Virions: 1000, timeStepsInfected: 3}, {Virions: 2000, timeStepsInfected: 5}}
-	if !slices.Equal(s.Dead, wantDead) {
-		t.Errorf("the dead are %+v, want %+v", s.Dead, wantDead)
+}
+
+// The counts are of every death of the simulation so far, over all its cells.
+func TestAnimalsDieCountsAccumulate(t *testing.T) {
+	const n = 1000
+	infected := make([]Animal, n)
+	for i := range infected {
+		infected[i].Virions = 1000
+	}
+	s := &Simulation{Cells: []Cell{{Animals: infected}, {Animals: make([]Animal, n)}}}
+	s.Parameters.Death = DeathParams{Risk: 0.2, RiskInfected: 0.8}
+	var alive int
+	for range 3 { // about half the uninfected animals survive three rounds
+		EventAnimalsDie(s)
+		alive = len(s.Cells[0].Animals) + len(s.Cells[1].Animals)
+		if got := s.DeathsInfected + s.DeathsOther; got != uint64(2*n-alive) {
+			t.Fatalf("%d deaths counted with %d of %d animals left", got, alive, 2*n)
+		}
+	}
+	// Every infected animal runs a risk of 1, so all of them died at once.
+	if s.DeathsInfected != n {
+		t.Errorf("%d infected animals died, want all %d", s.DeathsInfected, n)
+	}
+	if s.DeathsOther == 0 || s.DeathsOther == n {
+		t.Errorf("%d uninfected animals died, want some but not all", s.DeathsOther)
 	}
 }
 
@@ -765,7 +829,7 @@ func TestAnimalsBirthYoungDoNotBreed(t *testing.T) {
 }
 
 // waneOnce returns one animal's immunity after one waning event.
-func waneOnce(immune, prop float64) float64 {
+func waneOnce(immune float32, prop float64) float32 {
 	s := &Simulation{Cells: []Cell{{Animals: []Animal{{immune: immune}}}}}
 	s.Parameters.Wane = WaneParams{MeanProp: prop}
 	EventImmunityWanes(s)
@@ -781,7 +845,8 @@ func TestImmunityWanesByProportion(t *testing.T) {
 		{1, 2, 0},    // and so does one over 1
 		{0, 0.25, 0}, // an animal with no immunity has none to lose
 	} {
-		if got := waneOnce(tt.immune, tt.prop); math.Abs(got-tt.want) > 1e-9 {
+		// Immunity is a float32, so about seven digits is all it can hold.
+		if got := waneOnce(float32(tt.immune), tt.prop); math.Abs(float64(got)-tt.want) > 1e-6 {
 			t.Errorf("immunity %g waning by %g gave %g, want %g",
 				tt.immune, tt.prop, got, tt.want)
 		}
@@ -793,7 +858,7 @@ func TestImmunityWanesExponentially(t *testing.T) {
 	s := &Simulation{Cells: []Cell{{Animals: []Animal{{immune: 1}, {immune: 1, Virions: 500}}}}}
 	// The large sd makes some draws exceed 1, which must not take it below 0.
 	s.Parameters.Wane = WaneParams{MeanProp: 0.1, SdProp: 0.5}
-	previous := 1.0
+	previous := float32(1)
 	for i := range 50 {
 		EventImmunityWanes(s)
 		got := s.Cells[0].Animals[0].immune
@@ -821,7 +886,7 @@ func TestImmunityWanesAtTheRightRate(t *testing.T) {
 	for i := range 50 {
 		EventImmunityWanes(s)
 		want := math.Pow(0.9, float64(i+1))
-		if got := s.Cells[0].Animals[0].immune; math.Abs(got-want) > 1e-9 {
+		if got := s.Cells[0].Animals[0].immune; math.Abs(float64(got)-want) > 1e-6 {
 			t.Fatalf("after event %d immunity is %g, want %g", i+1, got, want)
 		}
 	}
@@ -869,7 +934,7 @@ func TestVaccinationBuildsUpImmunity(t *testing.T) {
 	for i, want := range []float64{0.2, 0.4, 0.6, 0.8, 0.8} {
 		EventVaccinateAnimals(s)
 		s.Parameters.Vaccinate.Risk = 0 // vaccinate once, then only build up
-		if got := s.Cells[0].Animals[0].immune; math.Abs(got-want) > 1e-9 {
+		if got := s.Cells[0].Animals[0].immune; math.Abs(float64(got)-want) > 1e-6 {
 			t.Fatalf("after event %d immunity is %g, want %g", i+1, got, want)
 		}
 	}
@@ -898,7 +963,7 @@ func TestVaccinationDoesNotLowerImmunity(t *testing.T) {
 	if got := s.Cells[0].Animals[0].immune; got != 1 {
 		t.Errorf("the recovered animal's immunity is %g, want 1", got)
 	}
-	if got := s.Cells[0].Animals[1].immune; math.Abs(got-0.05) > 1e-9 {
+	if got := s.Cells[0].Animals[1].immune; math.Abs(float64(got)-0.05) > 1e-6 {
 		t.Errorf("the other animal's immunity is %g, want 0.05", got)
 	}
 }
@@ -1043,7 +1108,7 @@ func TestInfection(t *testing.T) {
 	s.Parameters.Infect = InfectParams{K: 0, MeanVirions: 1000.5}
 	EventVirionsIntoAnimals(s)
 	for i, a := range s.Cells[0].Animals {
-		want := uint64(1000)
+		want := uint32(1000)
 		if i == 3 {
 			want = 42 // already infected, so unchanged
 		}

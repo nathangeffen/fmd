@@ -242,7 +242,7 @@ init.cell 1,1,20,0,0,0
 }
 
 func TestExampleConfigLoads(t *testing.T) {
-	c, err := ReadConfig("example.conf")
+	c, err := ReadConfig("example1.conf")
 	if err != nil {
 		t.Fatal(err)
 	}

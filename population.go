@@ -115,7 +115,7 @@ func (s *Simulation) SetInfectedAnimals(initial InitialCell) {
 	animals := make([]Animal, initial.NumAnimals)
 	lnVirions := LogNormal{mu: math.Log(initial.MedianViralLoad), sigma: initial.SigmaViralLoad}
 	for i := range initial.NumInfected {
-		animals[i].Virions = toVirions(lnVirions.Rand())
+		animals[i].Virions = toAnimalVirions(lnVirions.Rand())
 	}
 	rand.Shuffle(len(animals), func(i, j int) {
 		animals[i], animals[j] = animals[j], animals[i]
@@ -145,7 +145,7 @@ func (s *Simulation) RandomlyPopulate(r RandomPopulation) {
 			if rand.Float64() >= r.RiskAnimalInfected {
 				continue
 			}
-			s.Cells[i].Animals[j].Virions = toVirions(lnVirions.Rand())
+			s.Cells[i].Animals[j].Virions = toAnimalVirions(lnVirions.Rand())
 		}
 	}
 }

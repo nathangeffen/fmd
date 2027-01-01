@@ -7,19 +7,27 @@ import (
 	"math/rand/v2"
 )
 
+// Animal is one head of cattle. A national herd is tens of millions of them,
+// so every field is as small as it can be: the struct is 12 bytes rather than
+// the 32 the obvious types would take, which is both memory and cache misses
+// saved on the hot loops.
 type Animal struct {
-	Virions           uint64
-	timeStepsInfected int
+	// Virions is the animal's viral load, which grow.max_virions caps well
+	// below what a uint32 holds. A cell's free virions are the loads of many
+	// animals added up, so those stay a uint64.
+	Virions uint32
 	// immune is immunity, from 0, fully susceptible, to 1, immune, whether it
 	// comes from recovering or from a vaccine. Clearing an infection sets it to
 	// 1, EventImmunityWanes lowers it over time, and EventVaccinateAnimals
-	// raises it as a vaccine takes effect.
-	immune float64
+	// raises it as a vaccine takes effect. A float32 holds about seven digits,
+	// far more than the precision of anything that sets it.
+	immune            float32
+	timeStepsInfected uint16
 	// vaccinated counts the time steps since the animal was vaccinated, while
 	// its immunity is still building up. EventVaccinateAnimals sets it back to
 	// 0 once the vaccine has taken full effect, so 0 means that nothing is
 	// building up, not that the animal has never been vaccinated.
-	vaccinated int
+	vaccinated uint16
 }
 
 type Cell struct {
@@ -29,13 +37,123 @@ type Cell struct {
 
 type Simulation struct {
 	Cells      []Cell
-	Dead       []Animal
 	Parameters Parameters
 	Iteration  int
 	Output     *Output // where EventReport writes
 	// Vaccinating latches on when EventVaccinateAnimals first finds its
 	// conditions met, so that a campaign does not stop if prevalence falls.
 	Vaccinating bool
+	// DeathsInfected and DeathsOther count the animals that have died since
+	// the simulation began, split by whether the animal was infected at the
+	// time. They are totals, not the deaths of one iteration: EventReport
+	// writes them as they stand, so the deaths of an iteration are the
+	// difference between two of its rows. EventAnimalsDie is the only thing
+	// that raises them.
+	//
+	// The split is by the animal's state, not by what killed it: an infected
+	// animal that would have died anyway still counts as a death of an
+	// infected animal. Animals removed from the herd by slaughter are not
+	// modelled at all, so they are in neither count.
+	DeathsInfected uint64
+	DeathsOther    uint64
+	// populated holds the cells with animals and infectious those with free
+	// virions, so that an event visits only the cells that can be affected.
+	// Most of a grid the size of a country holds nothing at all. Reach them
+	// through populatedCells and infectiousCells, which build them if they
+	// have not been built yet.
+	populated  cellSet
+	infectious cellSet
+	indexed    bool
+	// arrived and touched are EventVirionsToNeighbouringCells' workspace, kept
+	// here so that it is allocated once for the simulation rather than in
+	// every iteration. arrived has an entry per cell and is all zeroes between
+	// events; touched lists the entries that are not, so that applying them
+	// costs no more than the virions moved.
+	arrived []uint64
+	touched []int32
+}
+
+// cellSet is a set of cells, which an event walks instead of the whole grid.
+// It may hold a cell that has since gone quiet, and compact drops those; the
+// bitset is what keeps a cell from being held twice, which would otherwise let
+// an event act on the same animals twice. A bit per cell costs an eighth of
+// what a bool per cell would, and does not pad Cell.
+type cellSet struct {
+	cells []int32  // the members, in no particular order
+	in    []uint64 // one bit per cell: whether it is in cells
+}
+
+func newCellSet(cells int) cellSet {
+	return cellSet{in: make([]uint64, (cells+63)/64)}
+}
+
+// add puts cell c in the set, unless it is already there.
+func (set *cellSet) add(c int32) {
+	word, bit := c/64, uint64(1)<<(c%64)
+	if set.in[word]&bit != 0 {
+		return
+	}
+	set.in[word] |= bit
+	set.cells = append(set.cells, c)
+}
+
+// compact drops the cells that are no longer active. It is what keeps the set
+// from growing towards the size of the grid as activity moves about.
+func (set *cellSet) compact(active func(int32) bool) {
+	kept := set.cells[:0]
+	for _, c := range set.cells {
+		if active(c) {
+			kept = append(kept, c)
+			continue
+		}
+		set.in[c/64] &^= uint64(1) << (c % 64)
+	}
+	set.cells = kept
+}
+
+// index builds both sets from the grid. NewSimulation does this, and so does
+// the first use of either set in a simulation that was made some other way.
+func (s *Simulation) index() {
+	s.populated, s.infectious = newCellSet(len(s.Cells)), newCellSet(len(s.Cells))
+	for c := range s.Cells {
+		if len(s.Cells[c].Animals) > 0 {
+			s.populated.add(int32(c))
+		}
+		if s.Cells[c].FreeVirions > 0 {
+			s.infectious.add(int32(c))
+		}
+	}
+	s.indexed = true
+}
+
+// populatedCells returns the cells that may hold animals, and infectiousCells
+// those that may hold free virions. Either may name a cell that no longer
+// does, so an event must still check what it finds. An event may add cells
+// while it walks the slice returned: those are left to the next event, which
+// is what keeps anything from being moved twice.
+func (s *Simulation) populatedCells() []int32 {
+	if !s.indexed {
+		s.index()
+	}
+	return s.populated.cells
+}
+
+func (s *Simulation) infectiousCells() []int32 {
+	if !s.indexed {
+		s.index()
+	}
+	return s.infectious.cells
+}
+
+// compact drops the cells that have gone quiet from both sets. Run does this
+// once an iteration: doing it as activity ends would mean every event knowing
+// about the sets, and a stale cell costs only the check the event makes anyway.
+func (s *Simulation) compact() {
+	if !s.indexed {
+		return
+	}
+	s.populated.compact(func(c int32) bool { return len(s.Cells[c].Animals) > 0 })
+	s.infectious.compact(func(c int32) bool { return s.Cells[c].FreeVirions > 0 })
 }
 
 // toVirions converts a number of virions to an integer, limiting it to the
@@ -48,6 +166,19 @@ func toVirions(v float64) uint64 {
 		return uint64(v)
 	}
 	return 0 // also for NaN
+}
+
+// cleared marks an animal that has no virions left. Whichever event took the
+// last of them, the animal is no longer infected, and having been through the
+// infection it is immune until EventImmunityWanes lowers that again.
+func (animal *Animal) cleared() {
+	animal.immune = 1
+	animal.timeStepsInfected = 0
+}
+
+// toAnimalVirions is toVirions for the smaller count an animal carries.
+func toAnimalVirions(v float64) uint32 {
+	return uint32(min(toVirions(v), math.MaxUint32))
 }
 
 // roundRandomly rounds v up or down to a whole number of virions, so that the
@@ -64,6 +195,7 @@ func NewSimulation(parameters Parameters) *Simulation {
 		Cells:      make([]Cell, parameters.Sim.Rows*parameters.Sim.Cols),
 	}
 	s.populate()
+	s.index()
 	return s
 }
 
@@ -83,6 +215,7 @@ func (s *Simulation) Run() {
 	s.runEvents(s.Parameters.Before)
 	for range s.Parameters.Sim.Iterations {
 		s.Iteration++
+		s.compact()
 		s.runEvents(s.Parameters.During)
 	}
 	s.runEvents(s.Parameters.After)

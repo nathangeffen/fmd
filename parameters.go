@@ -4,7 +4,10 @@ package main
 // file. The initial population's variables are in population.go and each event's
 // are in events.go.
 
-import "fmt"
+import (
+	"fmt"
+	"math"
+)
 
 // SimParams are the overall simulation settings.
 type SimParams struct {
@@ -64,6 +67,12 @@ func (p *Parameters) Load(c *Config) error {
 	}
 	if p.Sim.Samples < 1 || p.Sim.Runs < 1 || p.Sim.Rows < 1 || p.Sim.Cols < 1 {
 		return fmt.Errorf("%s: sim.samples, sim.runs, sim.rows and sim.cols must be at least 1", c.Path)
+	}
+	// An animal's viral load is a uint32, which is ample for a real one: it
+	// would be a silent cap rather than a model if the ceiling went past it.
+	if p.Grow.MaxVirions > math.MaxUint32 {
+		return fmt.Errorf("%s: grow.max_virions is %s, more than the %d an animal can carry",
+			c.Path, formatNumber(p.Grow.MaxVirions), uint64(math.MaxUint32))
 	}
 	if err := p.loadPopulation(c); err != nil {
 		return err

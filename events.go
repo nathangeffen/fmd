@@ -7,6 +7,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"maps"
+	"math"
 	"math/rand/v2"
 	"slices"
 	"strconv"
@@ -54,8 +55,8 @@ func (c *Config) events(name, list string) ([]Event, error) {
 // draw can exceed it, and the result to n, since the rounding can go up.
 // Rounding randomly rather than down keeps the mean right and stops the last
 // few virions of a dwindling population from surviving for ever.
-func proportionOf(ln LogNormal, n uint64) uint64 {
-	return min(roundRandomly(min(ln.Rand(), 1)*float64(n)), n)
+func proportionOf[T ~uint32 | ~uint64](ln LogNormal, n T) T {
+	return T(min(roundRandomly(min(ln.Rand(), 1)*float64(n)), uint64(n)))
 }
 
 // LeakParams are the variables of EventLeakVirionsFromAnimals.
@@ -71,11 +72,12 @@ func (p *LeakParams) Params() any  { return p }
 // virions of the cell it is in, where EventVirionsIntoAnimals can infect the
 // other animals there with them. The proportion shed is drawn for each animal
 // from the lognormal with leak.mean_prop and leak.sd_prop. An animal with no
-// virions is not infected and sheds nothing.
+// virions is not infected and sheds nothing, and an animal that sheds the last
+// of its own has cleared the infection: see Animal.cleared.
 func EventLeakVirionsFromAnimals(s *Simulation) {
 	p := &s.Parameters.Leak
 	lnLeak := NewLogNormal(p.MeanProp, p.SdProp)
-	for c := range s.Cells {
+	for _, c := range s.populatedCells() {
 		cell := &s.Cells[c]
 		for i := range cell.Animals {
 			animal := &cell.Animals[i]
@@ -84,7 +86,13 @@ func EventLeakVirionsFromAnimals(s *Simulation) {
 			}
 			virions := proportionOf(lnLeak, animal.Virions)
 			animal.Virions -= virions
-			cell.FreeVirions += virions
+			cell.FreeVirions += uint64(virions)
+			if animal.Virions == 0 {
+				animal.cleared() // it has shed the last of them
+			}
+		}
+		if cell.FreeVirions > 0 {
+			s.infectious.add(c)
 		}
 	}
 }
@@ -108,7 +116,7 @@ func (p *InfectParams) Params() any  { return p }
 func EventVirionsIntoAnimals(s *Simulation) {
 	p := &s.Parameters.Infect
 	lnVirions := NewLogNormal(p.MeanVirions, p.SdVirions)
-	for c := range s.Cells {
+	for _, c := range s.infectiousCells() {
 		cell := &s.Cells[c]
 		if cell.FreeVirions == 0 {
 			continue
@@ -118,8 +126,8 @@ func EventVirionsIntoAnimals(s *Simulation) {
 			animal := &cell.Animals[i]
 			// Immunity lowers the risk in proportion, so an animal that is
 			// fully immune cannot be infected at all.
-			if animal.Virions == 0 && rand.Float64() < risk*(1-animal.immune) {
-				animal.Virions = toVirions(lnVirions.Rand())
+			if animal.Virions == 0 && rand.Float64() < risk*(1-float64(animal.immune)) {
+				animal.Virions = toAnimalVirions(lnVirions.Rand())
 			}
 		}
 	}
@@ -139,7 +147,7 @@ func (p *DieParams) Params() any  { return p }
 func EventFreeVirionsDie(s *Simulation) {
 	p := &s.Parameters.Die
 	lnDie := NewLogNormal(p.MeanProp, p.SdProp)
-	for c := range s.Cells {
+	for _, c := range s.infectiousCells() {
 		cell := &s.Cells[c]
 		if cell.FreeVirions == 0 {
 			continue
@@ -152,7 +160,7 @@ func EventFreeVirionsDie(s *Simulation) {
 type GrowParams struct {
 	MeanProp   float64 `cfg:"mean_prop" default:"0.5" help:"mean proportion an infected animal's virions grow by per time step at a low viral load"`
 	SdProp     float64 `cfg:"sd_prop" default:"0.1" help:"sd of proportion an infected animal's virions grow by per time step at a low viral load"`
-	MaxVirions float64 `cfg:"max_virions" default:"1_000_000_000" help:"most virions an animal can carry"`
+	MaxVirions float64 `cfg:"max_virions" default:"1_000_000_000" help:"most virions an animal can carry, at most 4294967295"`
 }
 
 func (p *GrowParams) Name() string { return "grow" }
@@ -168,8 +176,8 @@ func (p *GrowParams) Params() any  { return p }
 func EventAnimalVirionsGrow(s *Simulation) {
 	p := &s.Parameters.Grow
 	lnGrow := NewLogNormal(p.MeanProp, p.SdProp)
-	maxVirions := toVirions(p.MaxVirions)
-	for c := range s.Cells {
+	maxVirions := toAnimalVirions(p.MaxVirions)
+	for _, c := range s.populatedCells() {
 		cell := &s.Cells[c]
 		for i := range cell.Animals {
 			animal := &cell.Animals[i]
@@ -178,13 +186,14 @@ func EventAnimalVirionsGrow(s *Simulation) {
 			}
 			if maxVirions == 0 {
 				animal.Virions = 0 // there is room for no virion at all
+				animal.cleared()
 				continue
 			}
 			v := float64(animal.Virions)
 			// Always rounding down would stop a small load from ever growing.
 			grown := roundRandomly(v + lnGrow.Rand()*v*(1-v/p.MaxVirions))
 			// A large draw can still overshoot the ceiling.
-			animal.Virions = min(grown, maxVirions)
+			animal.Virions = uint32(min(grown, uint64(maxVirions)))
 		}
 	}
 }
@@ -201,13 +210,11 @@ func (p *ClearParams) Params() any  { return p }
 // EventAnimalVirionsDie: an infected animal's immune system kills some of its
 // virions, a proportion drawn for each animal from the lognormal with
 // clear.mean_prop and clear.sd_prop. An animal left with none has cleared the
-// infection: it is no longer infected, and its immunity is set to 1, so that
-// EventVirionsIntoAnimals cannot infect it again until EventImmunityWanes has
-// lowered it.
+// infection: see Animal.cleared.
 func EventAnimalVirionsDie(s *Simulation) {
 	p := &s.Parameters.Clear
 	lnClear := NewLogNormal(p.MeanProp, p.SdProp)
-	for c := range s.Cells {
+	for _, c := range s.populatedCells() {
 		cell := &s.Cells[c]
 		for i := range cell.Animals {
 			animal := &cell.Animals[i]
@@ -216,8 +223,7 @@ func EventAnimalVirionsDie(s *Simulation) {
 			}
 			animal.Virions -= proportionOf(lnClear, animal.Virions)
 			if animal.Virions == 0 {
-				animal.immune = 1
-				animal.timeStepsInfected = 0
+				animal.cleared()
 			}
 		}
 	}
@@ -242,16 +248,19 @@ func (p *SpreadParams) Params() any  { return p }
 func EventVirionsToNeighbouringCells(s *Simulation) {
 	p := &s.Parameters.Spread
 	lnSpread := NewLogNormal(p.MeanProp, p.SdProp)
-	cols := s.Parameters.Sim.Cols
-	arrived := make([]uint64, len(s.Cells)) // added once every cell has moved
-	for c := range s.Cells {
+	rows, cols := s.Parameters.Sim.Rows, s.Parameters.Sim.Cols
+	if len(s.arrived) != len(s.Cells) {
+		s.arrived = make([]uint64, len(s.Cells))
+	}
+	s.touched = s.touched[:0] // s.arrived is all zeroes between events
+	for _, c := range s.infectiousCells() {
 		cell := &s.Cells[c]
 		if cell.FreeVirions == 0 {
 			continue
 		}
 		budget := proportionOf(lnSpread, cell.FreeVirions)
 		share := float64(budget) / 8
-		row, col := c/cols, c%cols
+		row, col := int(c)/cols, int(c)%cols
 		for dRow := -1; dRow <= 1; dRow++ {
 			for dCol := -1; dCol <= 1; dCol++ {
 				if dRow == 0 && dCol == 0 {
@@ -260,18 +269,27 @@ func EventVirionsToNeighbouringCells(s *Simulation) {
 				// Rounding each share keeps the average right; the budget keeps
 				// the total from exceeding what the cell has.
 				moving := min(roundRandomly(share), budget)
+				if moving == 0 {
+					continue
+				}
 				budget -= moving
 				cell.FreeVirions -= moving
 				r, n := row+dRow, col+dCol
-				if r < 0 || r >= s.Parameters.Sim.Rows || n < 0 || n >= cols {
+				if r < 0 || r >= rows || n < 0 || n >= cols {
 					continue // off the grid, so the virions are lost
 				}
-				arrived[s.Index(r, n)] += moving
+				i := int32(s.Index(r, n))
+				if s.arrived[i] == 0 { // not a destination of this event yet
+					s.touched = append(s.touched, i)
+				}
+				s.arrived[i] += moving
 			}
 		}
 	}
-	for c := range s.Cells {
-		s.Cells[c].FreeVirions += arrived[c]
+	for _, i := range s.touched {
+		s.Cells[i].FreeVirions += s.arrived[i]
+		s.arrived[i] = 0 // leave the workspace clear for the next event
+		s.infectious.add(i)
 	}
 }
 
@@ -297,19 +315,25 @@ func EventAnimalsLongDistance(s *Simulation) {
 	if p.MaxAnimals < 1 {
 		return
 	}
-	// The cells that have animals now. Taking them before anything moves keeps
-	// a cell that is emptied during the event from being skipped as a source
-	// and keeps the arrivals from making a new destination.
-	var populated []int
-	for c, cell := range s.Cells {
-		if len(cell.Animals) > 0 {
-			populated = append(populated, c)
-		}
+	// Only a cell that really has animals can be a source or a destination, so
+	// the cells that have gone quiet have to go before any is chosen. What is
+	// left is fixed for the event: a cell emptied by the event is not skipped
+	// as a source, and the arrivals do not make a new destination.
+	if !s.indexed {
+		s.index()
 	}
+	s.populated.compact(func(c int32) bool { return len(s.Cells[c].Animals) > 0 })
+	populated := s.populated.cells
 	if len(populated) < 2 {
 		return // there is nowhere for animals to go
 	}
-	arrived := make([][]Animal, len(s.Cells)) // added once every cell has moved
+	// The moves, applied once every cell has had its turn. There are few of
+	// them, so they cost far less than an entry per cell would.
+	type move struct {
+		dest    int32
+		animals []Animal
+	}
+	var moves []move
 	for i, c := range populated {
 		cell := &s.Cells[c]
 		if rand.Float64() >= p.Risk {
@@ -321,18 +345,18 @@ func EventAnimalsLongDistance(s *Simulation) {
 		if j >= i {
 			j++
 		}
-		dest := populated[j]
 		n := min(1+rand.IntN(p.MaxAnimals), len(cell.Animals))
 		// Choosing at random matters: an initial population is not shuffled, so
 		// the infected animals of a cell can all be at the front.
 		rand.Shuffle(len(cell.Animals), func(i, j int) {
 			cell.Animals[i], cell.Animals[j] = cell.Animals[j], cell.Animals[i]
 		})
-		arrived[dest] = append(arrived[dest], cell.Animals[:n]...)
+		moves = append(moves, move{populated[j], slices.Clone(cell.Animals[:n])})
 		cell.Animals = cell.Animals[n:]
 	}
-	for c, animals := range arrived {
-		s.Cells[c].Animals = append(s.Cells[c].Animals, animals...)
+	for _, m := range moves {
+		s.Cells[m.dest].Animals = append(s.Cells[m.dest].Animals, m.animals...)
+		s.populated.add(m.dest)
 	}
 }
 
@@ -346,28 +370,37 @@ func (p *DeathParams) Name() string { return "death" }
 func (p *DeathParams) Params() any  { return p }
 
 // EventAnimalsDie: animals die, infected ones at death.risk_infected above the
-// risk the rest run. The dead are removed from their cell and appended to
-// s.Dead, and the virions they carried become free virions of the cell: a
-// carcass is infectious, and from there the other events spread and decay them
-// as they do any other free virions.
+// risk the rest run. The dead are removed from their cell, and the virions they
+// carried become free virions of it: a carcass is infectious, and from there the
+// other events spread and decay them as they do any other free virions. Nothing
+// is kept of an animal once it dies but the count of its death, in
+// s.DeathsInfected or s.DeathsOther.
 func EventAnimalsDie(s *Simulation) {
 	p := &s.Parameters.Death
-	for c := range s.Cells {
+	for _, c := range s.populatedCells() {
 		cell := &s.Cells[c]
 		alive := cell.Animals[:0] // the survivors, in their original order
 		for _, animal := range cell.Animals {
 			risk := p.Risk
-			if animal.Virions > 0 {
+			infected := animal.Virions > 0
+			if infected {
 				risk += p.RiskInfected
 			}
 			if rand.Float64() >= risk {
 				alive = append(alive, animal)
 				continue
 			}
-			cell.FreeVirions += animal.Virions
-			s.Dead = append(s.Dead, animal)
+			if infected {
+				s.DeathsInfected++
+				cell.FreeVirions += uint64(animal.Virions)
+			} else {
+				s.DeathsOther++
+			}
 		}
 		cell.Animals = alive
+		if cell.FreeVirions > 0 {
+			s.infectious.add(c)
+		}
 	}
 }
 
@@ -390,7 +423,7 @@ func (p *BirthParams) Params() any  { return p }
 // real one does, rather than keeping it for the whole run.
 func EventAnimalsBirth(s *Simulation) {
 	p := &s.Parameters.Birth
-	for c := range s.Cells {
+	for _, c := range s.populatedCells() {
 		cell := &s.Cells[c]
 		born := 0
 		for range len(cell.Animals) { // the animals there before any are born
@@ -421,7 +454,7 @@ func (p *WaneParams) Params() any  { return p }
 func EventImmunityWanes(s *Simulation) {
 	p := &s.Parameters.Wane
 	lnWane := NewLogNormal(p.MeanProp, p.SdProp)
-	for c := range s.Cells {
+	for _, c := range s.populatedCells() {
 		cell := &s.Cells[c]
 		for i := range cell.Animals {
 			animal := &cell.Animals[i]
@@ -429,7 +462,7 @@ func EventImmunityWanes(s *Simulation) {
 				continue
 			}
 			prop := min(lnWane.Rand(), 1) // a lognormal draw can exceed 1
-			animal.immune *= 1 - prop
+			animal.immune = float32(float64(animal.immune) * (1 - prop))
 		}
 	}
 }
@@ -451,17 +484,17 @@ func (p *VaccinateParams) Params() any  { return p }
 // that is already better protected, by recovering or by an earlier vaccine,
 // keeps what it has.
 func (p *VaccinateParams) vaccinate(animal *Animal) {
-	steps := max(p.StepsToImmunity, 1)
+	steps := min(max(p.StepsToImmunity, 1), math.MaxUint16)
 	animal.vaccinated++
 	target := p.Efficacy
-	if animal.vaccinated >= steps {
+	if int(animal.vaccinated) >= steps {
 		// The vaccine has taken full effect, so there is nothing left to build
 		// up and EventImmunityWanes takes the immunity from here.
 		animal.vaccinated = 0
 	} else {
 		target *= float64(animal.vaccinated) / float64(steps)
 	}
-	animal.immune = max(animal.immune, target)
+	animal.immune = max(animal.immune, float32(target))
 }
 
 // start reports whether a vaccination campaign should begin. Either trigger
@@ -493,7 +526,7 @@ func (p *VaccinateParams) start(s *Simulation) bool {
 func EventVaccinateAnimals(s *Simulation) {
 	p := &s.Parameters.Vaccinate
 	// Immunity keeps building up even after a campaign's conditions lapse.
-	for c := range s.Cells {
+	for _, c := range s.populatedCells() {
 		for i := range s.Cells[c].Animals {
 			if animal := &s.Cells[c].Animals[i]; animal.vaccinated > 0 {
 				p.vaccinate(animal)
@@ -506,7 +539,7 @@ func EventVaccinateAnimals(s *Simulation) {
 		}
 		s.Vaccinating = true
 	}
-	for c := range s.Cells {
+	for _, c := range s.populatedCells() {
 		cell := &s.Cells[c]
 		if len(cell.Animals) == 0 || rand.Float64() >= p.Risk {
 			continue
@@ -531,7 +564,7 @@ type Output struct {
 var outputFields = []string{
 	"sample", "run",
 	"iteration", "animals", "cells_infected", "animals_infected", "animal_vl", "free_vl",
-	"mean_immunity", "animals_vaccinating",
+	"mean_immunity", "animals_vaccinating", "deaths_infected", "deaths_other",
 }
 
 // Summary is the state of a simulation, totalled over its cells.
@@ -556,18 +589,21 @@ func (sum Summary) MeanImmunity() float64 {
 // Analyze returns a summary of the current state of the simulation.
 func (s *Simulation) Analyze() Summary {
 	var sum Summary
-	for _, cell := range s.Cells {
+	for _, c := range s.infectiousCells() {
+		sum.FreeViralLoad += s.Cells[c].FreeVirions
+	}
+	for _, c := range s.populatedCells() {
+		cell := &s.Cells[c]
 		sum.Animals += uint64(len(cell.Animals))
-		sum.FreeViralLoad += cell.FreeVirions
 		cellInfected := false
 		for _, animal := range cell.Animals {
-			sum.Immunity += animal.immune
+			sum.Immunity += float64(animal.immune)
 			if animal.vaccinated > 0 {
 				sum.AnimalsVaccinating++
 			}
 			if animal.Virions > 0 {
 				sum.AnimalsInfected++
-				sum.AnimalViralLoad += animal.Virions
+				sum.AnimalViralLoad += uint64(animal.Virions)
 				cellInfected = true
 			}
 		}
@@ -590,6 +626,8 @@ func EventReport(s *Simulation) {
 		strconv.FormatUint(sum.FreeViralLoad, 10),
 		formatNumber(sum.MeanImmunity()),
 		strconv.FormatUint(sum.AnimalsVaccinating, 10),
+		strconv.FormatUint(s.DeathsInfected, 10),
+		strconv.FormatUint(s.DeathsOther, 10),
 	}
 	s.Output.W.Write(slices.Concat(s.Output.Before, values, s.Output.After))
 }
