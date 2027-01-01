@@ -249,6 +249,145 @@ func TestLeakingSomeDoesNotClear(t *testing.T) {
 	}
 }
 
+// With grow.steps_to_stop unset, growth never slackens and the counter is
+// never touched: every configuration written before the parameter existed
+// behaves as it did.
+func TestGrowWithoutStepsToStopIsFlat(t *testing.T) {
+	s := &Simulation{Cells: []Cell{{Animals: []Animal{{Virions: 1000}}}}}
+	s.Parameters.Grow = GrowParams{MeanProp: 1, MaxVirions: 1e9}
+	var last uint32 = 1000
+	for i := range 10 {
+		EventAnimalVirionsGrow(s)
+		got := s.Cells[0].Animals[0].Virions
+		// Growth is a steady doubling, never tapering off. Random rounding
+		// moves each step by up to a virion, so compare the ratio.
+		if ratio := float64(got) / float64(last); ratio < 1.99 || ratio > 2.01 {
+			t.Fatalf("growth %d multiplied %d virions by %g, want 2", i+1, last, ratio)
+		}
+		last = got
+		if n := s.Cells[0].Animals[0].timeStepsInfected; n != 0 {
+			t.Fatalf("the counter is %d, want it untouched at 0", n)
+		}
+	}
+}
+
+// Growth falls away in equal steps and then stops altogether.
+func TestGrowStepsToStopTapers(t *testing.T) {
+	const steps = 4
+	// A ceiling far above the load, so only the taper slows the growth.
+	p := GrowParams{MeanProp: 1, MaxVirions: 1e18, StepsToStop: steps}
+	// On step n of 4 the growth left is 1 - n/4, so the load is multiplied by
+	// 1.75, then 1.5, then 1.25, then 1: the last is no growth at all.
+	for n, want := range []float64{1.75, 1.5, 1.25, 1, 1} {
+		s := &Simulation{Cells: []Cell{{Animals: []Animal{{Virions: 1_000_000}}}}}
+		s.Parameters.Grow = p
+		for range n + 1 {
+			EventAnimalVirionsGrow(s)
+		}
+		got := float64(s.Cells[0].Animals[0].Virions)
+		var product float64 = 1_000_000
+		for i := range n + 1 {
+			product *= 1 + max(0, 1-float64(i+1)/steps)
+		}
+		if got < product*0.999 || got > product*1.001 {
+			t.Errorf("after %d steps the animal has %g virions, want about %g (step %d multiplies by %g)",
+				n+1, got, product, n+1, want)
+		}
+	}
+}
+
+// The counter stops at grow.steps_to_stop however long the animal is
+// infected, so a uint16 cannot wrap and growth stays off.
+func TestGrowStepsToStopClamps(t *testing.T) {
+	s := &Simulation{Cells: []Cell{{Animals: []Animal{{Virions: 1_000_000}}}}}
+	s.Parameters.Grow = GrowParams{MeanProp: 1, MaxVirions: 1e18, StepsToStop: 3}
+	for range 1000 {
+		EventAnimalVirionsGrow(s)
+	}
+	if got := s.Cells[0].Animals[0].timeStepsInfected; got != 3 {
+		t.Errorf("the counter is %d, want it held at 3", got)
+	}
+	// Three steps of growth by 2/3, 1/3 and 0, and nothing after. Random
+	// rounding can move the result by a virion or two.
+	want := 1_000_000 * (5.0 / 3) * (4.0 / 3)
+	if got := float64(s.Cells[0].Animals[0].Virions); got < want-5 || got > want+5 {
+		t.Errorf("the animal has %g virions, want about %g", got, want)
+	}
+}
+
+// An animal infected a second time runs its course again from the start.
+func TestGrowStepsToStopResetsOnClearing(t *testing.T) {
+	s := &Simulation{Cells: []Cell{{Animals: []Animal{{Virions: 1000}}}}}
+	s.Parameters.Grow = GrowParams{MeanProp: 1, MaxVirions: 1e18, StepsToStop: 4}
+	s.Parameters.Clear = ClearParams{MeanProp: 1} // clears at the first chance
+	EventAnimalVirionsGrow(s)
+	if got := s.Cells[0].Animals[0].timeStepsInfected; got != 1 {
+		t.Fatalf("the counter is %d, want 1", got)
+	}
+	EventAnimalVirionsDie(s)
+	if a := s.Cells[0].Animals[0]; a.Virions != 0 || a.timeStepsInfected != 0 {
+		t.Fatalf("the animal has %d virions and a counter of %d, want 0 and 0",
+			a.Virions, a.timeStepsInfected)
+	}
+	s.Cells[0].Animals[0] = Animal{Virions: 1000} // infected afresh
+	EventAnimalVirionsGrow(s)
+	if got := s.Cells[0].Animals[0].Virions; got < 1740 || got > 1760 {
+		t.Errorf("the animal has %d virions, want about 1750: the full growth again", got)
+	}
+}
+
+// What the parameter is for: a load that climbs to a peak and is then cleared,
+// which fixed proportions cannot produce.
+func TestInfectionRisesThenClears(t *testing.T) {
+	const runs = 50
+	var peakDays, durations int
+	for range runs {
+		s := &Simulation{Cells: []Cell{{Animals: []Animal{{Virions: 100}}}}}
+		s.Parameters.Grow = GrowParams{MeanProp: 50, SdProp: 10, MaxVirions: 1e9, StepsToStop: 8}
+		// A tight sd: a draw of 1 or more would clear the animal on the first
+		// step, before its load had risen at all, which is a real possibility
+		// in the model but not what this test is about.
+		s.Parameters.Clear = ClearParams{MeanProp: 0.85, SdProp: 0.02}
+		s.Parameters.Leak = LeakParams{MeanProp: 0.1, SdProp: 0.01}
+		var peak uint32
+		var peakDay, day int
+		for day = 1; day <= 200; day++ {
+			EventAnimalVirionsGrow(s)
+			EventAnimalVirionsDie(s)
+			EventLeakVirionsFromAnimals(s)
+			v := s.Cells[0].Animals[0].Virions
+			if v > peak {
+				peak, peakDay = v, day
+			}
+			if v == 0 {
+				break
+			}
+		}
+		if peakDay < 2 {
+			t.Fatalf("the load peaked on day %d at %d virions: it never rose", peakDay, peak)
+		}
+		if peak <= 100 {
+			t.Fatalf("the load peaked at %d virions, no more than it started with", peak)
+		}
+		if s.Cells[0].Animals[0].Virions != 0 {
+			t.Fatalf("still infected after 200 days with %d virions", s.Cells[0].Animals[0].Virions)
+		}
+		if a := s.Cells[0].Animals[0]; a.immune != 1 {
+			t.Fatalf("the recovered animal has immunity %g, want 1", a.immune)
+		}
+		peakDays += peakDay
+		durations += day
+	}
+	// The mean peak falls around day 6 and clearance around day 14. These are
+	// wide bounds: the point is the shape, not the exact days.
+	if mean := float64(peakDays) / runs; mean < 3 || mean > 10 {
+		t.Errorf("the load peaks on day %.1f on average, want the rise to take a few days", mean)
+	}
+	if mean := float64(durations) / runs; mean < 8 || mean > 25 {
+		t.Errorf("infections last %.1f days on average, want about a fortnight", mean)
+	}
+}
+
 // clearOnce returns one animal after one clearing event.
 func clearOnce(start uint32, prop float64) Animal {
 	s := &Simulation{Cells: []Cell{{Animals: []Animal{{Virions: start, timeStepsInfected: 4}}}}}

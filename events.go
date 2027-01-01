@@ -158,9 +158,10 @@ func EventFreeVirionsDie(s *Simulation) {
 
 // GrowParams are the variables of EventAnimalVirionsGrow.
 type GrowParams struct {
-	MeanProp   float64 `cfg:"mean_prop" default:"0.5" help:"mean proportion an infected animal's virions grow by per time step at a low viral load"`
-	SdProp     float64 `cfg:"sd_prop" default:"0.1" help:"sd of proportion an infected animal's virions grow by per time step at a low viral load"`
-	MaxVirions float64 `cfg:"max_virions" default:"1_000_000_000" help:"most virions an animal can carry, at most 4294967295"`
+	MeanProp    float64 `cfg:"mean_prop" default:"0.5" help:"mean proportion an infected animal's virions grow by per time step at a low viral load"`
+	SdProp      float64 `cfg:"sd_prop" default:"0.1" help:"sd of proportion an infected animal's virions grow by per time step at a low viral load"`
+	MaxVirions  float64 `cfg:"max_virions" default:"1_000_000_000" help:"most virions an animal can carry, at most 4294967295"`
+	StepsToStop int     `cfg:"steps_to_stop" default:"0" help:"time steps over which an infection stops growing; 0 for growth that never stops"`
 }
 
 func (p *GrowParams) Name() string { return "grow" }
@@ -173,10 +174,27 @@ func (p *GrowParams) Params() any  { return p }
 // its initial viral load can do, shrinks towards it. An animal with no virions
 // is not infected and gains none, and a grow.max_virions of 0 leaves room for
 // no virion at all, so it clears every infected animal.
+//
+// Over grow.steps_to_stop time steps the growth an animal manages falls to
+// nothing, as the virus runs out of cells to infect, leaving the steady
+// clearance of EventAnimalVirionsDie to finish the infection. This is what
+// gives an infection a course: the load climbs, peaks on about the step where
+// growth no longer covers what clearance and shedding take, and then falls
+// away. Without it the three are fixed proportions whose product decides
+// everything, and that single number cannot be both above 1, so that a load
+// rises, and below 1, so that the animal ever recovers.
+//
+// grow.steps_to_stop 0 switches this off: growth never slackens, as it did
+// before the parameter existed, and every configuration written then behaves
+// as it did. The count lives in Animal.timeStepsInfected, which this event
+// advances and Animal.cleared puts back to 0, so an animal infected a second
+// time starts its course afresh. An event list without this event never
+// advances it, and clearance is then flat.
 func EventAnimalVirionsGrow(s *Simulation) {
 	p := &s.Parameters.Grow
 	lnGrow := NewLogNormal(p.MeanProp, p.SdProp)
 	maxVirions := toAnimalVirions(p.MaxVirions)
+	steps := uint16(min(max(p.StepsToStop, 0), math.MaxUint16))
 	for _, c := range s.populatedCells() {
 		cell := &s.Cells[c]
 		for i := range cell.Animals {
@@ -189,9 +207,18 @@ func EventAnimalVirionsGrow(s *Simulation) {
 				animal.cleared()
 				continue
 			}
+			// How much of its growth the infection has left, from all of it on
+			// the step after infection to none once it has run its course.
+			ramp := 1.0
+			if steps > 0 {
+				if animal.timeStepsInfected < steps {
+					animal.timeStepsInfected++ // clamped, so a uint16 cannot wrap
+				}
+				ramp = 1 - float64(animal.timeStepsInfected)/float64(steps)
+			}
 			v := float64(animal.Virions)
 			// Always rounding down would stop a small load from ever growing.
-			grown := roundRandomly(v + lnGrow.Rand()*v*(1-v/p.MaxVirions))
+			grown := roundRandomly(v + ramp*lnGrow.Rand()*v*(1-v/p.MaxVirions))
 			// A large draw can still overshoot the ceiling.
 			animal.Virions = uint32(min(grown, uint64(maxVirions)))
 		}

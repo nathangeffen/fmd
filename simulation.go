@@ -21,7 +21,10 @@ type Animal struct {
 	// 1, EventImmunityWanes lowers it over time, and EventVaccinateAnimals
 	// raises it as a vaccine takes effect. A float32 holds about seven digits,
 	// far more than the precision of anything that sets it.
-	immune            float32
+	immune float32
+	// timeStepsInfected counts the time steps since the animal was infected,
+	// up to grow.steps_to_stop. EventAnimalVirionsGrow advances it and tapers
+	// its growth by it, and Animal.cleared puts it back to 0.
 	timeStepsInfected uint16
 	// vaccinated counts the time steps since the animal was vaccinated, while
 	// its immunity is still building up. EventVaccinateAnimals sets it back to
