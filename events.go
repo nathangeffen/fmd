@@ -651,7 +651,7 @@ func EventReport(s *Simulation) {
 		strconv.FormatUint(sum.AnimalsInfected, 10),
 		strconv.FormatUint(sum.AnimalViralLoad, 10),
 		strconv.FormatUint(sum.FreeViralLoad, 10),
-		formatNumber(sum.MeanImmunity()),
+		formatRounded(sum.MeanImmunity()),
 		strconv.FormatUint(sum.AnimalsVaccinating, 10),
 		strconv.FormatUint(s.DeathsInfected, 10),
 		strconv.FormatUint(s.DeathsOther, 10),

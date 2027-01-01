@@ -169,7 +169,7 @@ func TestLoadDrawsFromDistribution(t *testing.T) {
 		}
 		names, values := c.Sampled(p.Groups())
 		if !reflect.DeepEqual(names, []string{"leak.mean_prop"}) ||
-			!reflect.DeepEqual(values, []string{formatNumber(p.Leak.MeanProp)}) {
+			!reflect.DeepEqual(values, []string{formatRounded(p.Leak.MeanProp)}) {
 			t.Fatalf("Sampled() = %v, %v; want leak.mean_prop, %g", names, values, p.Leak.MeanProp)
 		}
 	}
@@ -248,5 +248,35 @@ func TestExampleConfigLoads(t *testing.T) {
 	}
 	if err := new(Parameters).Load(c); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Numbers in the CSV are rounded to three decimal places, or to three
+// significant digits when that would lose a small rate altogether.
+func TestFormatRounded(t *testing.T) {
+	tests := []struct {
+		v    float64
+		want string
+	}{
+		{0, "0"},
+		{0.5883187349452544, "0.588"},
+		{1.0 / 3, "0.333"},
+		{0.1, "0.1"},
+		{0.0008, "0.0008"},          // three places would round this up
+		{0.0001, "0.0001"},          // and this away altogether
+		{0.00083712649, "0.000837"}, // three significant digits, not three places
+		{0.0000123456, "1.23e-05"},  // still a number the parser reads back
+		{1.5, "1.5"},
+		{48, "48"},
+		{47.318294857, "47.318"},
+		{1e9, "1000000000"}, // no trailing .000
+	}
+	for _, tt := range tests {
+		if got := formatRounded(tt.v); got != tt.want {
+			t.Errorf("formatRounded(%v) = %q, want %q", tt.v, got, tt.want)
+		}
+		if _, err := parseNumber(formatRounded(tt.v)); err != nil {
+			t.Errorf("formatRounded(%v) = %q, which does not parse: %v", tt.v, formatRounded(tt.v), err)
+		}
 	}
 }

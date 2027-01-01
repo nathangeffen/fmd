@@ -95,7 +95,7 @@ init.cell 1,2,20,0,0,0
 		if want := []string{"3", "4", strconv.Itoa(i), "30"}; !slices.Equal(row[:4], want) {
 			t.Errorf("row %d starts with %v, want %v", i, row[:4], want)
 		}
-		if want := formatNumber(p.Leak.MeanProp); row[len(row)-1] != want {
+		if want := formatRounded(p.Leak.MeanProp); row[len(row)-1] != want {
 			t.Errorf("row %d ends with %s, want %s", i, row[len(row)-1], want)
 		}
 	}

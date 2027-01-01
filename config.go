@@ -105,6 +105,27 @@ func formatNumber(v float64) string {
 	return strconv.FormatFloat(v, 'f', -1, 64)
 }
 
+// formatRounded formats v for the CSV, where a number is read rather than
+// parsed and the sixteen digits of a draw are noise. Three decimal places are
+// enough for a number above 1, but a rate can be far smaller than that, and
+// three places would turn death.risk of 0.0008 into 0.001 and
+// vaccinate.start_prevalence of 0.0001 into nothing at all. So a number below
+// 1 gets three significant digits instead, and trailing zeroes are dropped.
+//
+// Echoing a configuration back uses formatNumber, not this: there the exact
+// value is the point, and WriteComments has to round trip.
+func formatRounded(v float64) string {
+	format, precision := byte('f'), 3
+	if v != 0 && math.Abs(v) < 1 {
+		format, precision = 'g', 3 // three significant digits, not three places
+	}
+	s := strconv.FormatFloat(v, format, precision, 64)
+	if strings.ContainsRune(s, '.') && !strings.ContainsAny(s, "eE") {
+		s = strings.TrimSuffix(strings.TrimRight(s, "0"), ".")
+	}
+	return s
+}
+
 // parseSpec parses what follows the name of a variable: value, or lo hi dist.
 func parseSpec(name, text string) (sp Spec, err error) {
 	if textParams[name] {
@@ -302,7 +323,7 @@ func (c *Config) Sampled(groups []ParamGroup) (names, values []string) {
 		if p.field.Kind() == reflect.Int {
 			values = append(values, strconv.FormatInt(p.field.Int(), 10))
 		} else {
-			values = append(values, formatNumber(p.field.Float()))
+			values = append(values, formatRounded(p.field.Float()))
 		}
 	}
 	return names, values
