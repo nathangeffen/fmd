@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/csv"
+	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -102,5 +103,46 @@ init.cell 1,2,20,0,0,0
 	// cells_infected, animals_infected
 	if want := []string{"1", "2"}; !slices.Equal(rows[0][4:6], want) {
 		t.Errorf("got %v infected cells and animals at the start, want %v", rows[0][4:6], want)
+	}
+}
+
+// TestReportEvery checks which iterations get a row when sim.report_every
+// skips some of them and EventReport is also an after event.
+func TestReportEvery(t *testing.T) {
+	tests := []struct {
+		iterations, every int
+		after             string
+		want              []string // the iteration column of each row
+	}{
+		{10, 1, "", []string{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}},
+		{10, 3, "", []string{"0", "3", "6", "9"}},                  // 10 is skipped
+		{10, 3, "EventReport", []string{"0", "3", "6", "9", "10"}}, // and then written
+		{9, 3, "EventReport", []string{"0", "3", "6", "9"}},        // 9 is not written twice
+		{10, 20, "EventReport", []string{"0", "10"}},               // the ends only
+	}
+	for _, tt := range tests {
+		c := mustRead(t, fmt.Sprintf(`sim.rows 2
+sim.cols 2
+sim.iterations %d
+sim.report_every %d
+sim.after_events %s
+init.cell 0,0,10,1,1000,0.5
+`, tt.iterations, tt.every, tt.after))
+		p := new(Parameters)
+		if err := p.Load(c); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := csv.NewReader(bytes.NewReader(simulate(c, job{parameters: p}))).ReadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, row := range rows {
+			got = append(got, row[2]) // the iteration column
+		}
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("%d iterations reported every %d with after_events %q gave rows %v, want %v",
+				tt.iterations, tt.every, tt.after, got, tt.want)
+		}
 	}
 }

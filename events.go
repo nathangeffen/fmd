@@ -642,7 +642,24 @@ func (s *Simulation) Analyze() Summary {
 }
 
 // EventReport writes the current state of the simulation as a CSV row.
+//
+// Inside the iteration loop it writes one every sim.report_every iterations.
+// Analysing the whole population costs about a tenth of an iteration on a
+// country-sized grid, and a year of daily rows is more than most questions
+// need.
+//
+// Run as a before or after event it always writes, since those are outside
+// the loop: EventReport in sim.after_events gives the last iteration a row
+// whatever report_every skipped. No iteration is written twice, so that after
+// event adds nothing when report_every has already covered the last one.
 func EventReport(s *Simulation) {
+	if s.iterating && s.Iteration%max(s.Parameters.Sim.ReportEvery, 1) != 0 {
+		return
+	}
+	if s.reported == s.Iteration+1 {
+		return // already written, by an earlier EventReport of this iteration
+	}
+	s.reported = s.Iteration + 1
 	sum := s.Analyze()
 	values := []string{ // one per outputFields after sample and run, in order
 		strconv.Itoa(s.Iteration),

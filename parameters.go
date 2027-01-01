@@ -18,6 +18,7 @@ type SimParams struct {
 	Rows        int    `cfg:"rows" default:"10" help:"number of grid rows"`
 	Cols        int    `cfg:"cols" default:"10" help:"number of grid columns"`
 	Iterations  int    `cfg:"iterations" default:"365" help:"number of simulation iterations"`
+	ReportEvery int    `cfg:"report_every" default:"1" help:"iterations between reports inside the loop; 1 for one every iteration"`
 
 	// Names of events, separated by spaces, in the order they run.
 	BeforeEvents string `cfg:"before_events" default:"EventReport" help:"events to run once before the first iteration"`
@@ -65,8 +66,8 @@ func (p *Parameters) Load(c *Config) error {
 	if err := c.Apply(p.Groups()); err != nil {
 		return err
 	}
-	if p.Sim.Samples < 1 || p.Sim.Runs < 1 || p.Sim.Rows < 1 || p.Sim.Cols < 1 {
-		return fmt.Errorf("%s: sim.samples, sim.runs, sim.rows and sim.cols must be at least 1", c.Path)
+	if p.Sim.Samples < 1 || p.Sim.Runs < 1 || p.Sim.Rows < 1 || p.Sim.Cols < 1 || p.Sim.ReportEvery < 1 {
+		return fmt.Errorf("%s: sim.samples, sim.runs, sim.rows, sim.cols and sim.report_every must be at least 1", c.Path)
 	}
 	// An animal's viral load is a uint32, which is ample for a real one: it
 	// would be a silent cap rather than a model if the ceiling went past it.

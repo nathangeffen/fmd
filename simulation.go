@@ -43,6 +43,14 @@ type Simulation struct {
 	Parameters Parameters
 	Iteration  int
 	Output     *Output // where EventReport writes
+	// iterating is true only while Run is inside the iteration loop, so that
+	// EventReport can tell a report that sim.report_every may skip from one
+	// run as a before or after event, which is always written.
+	iterating bool
+	// reported is the iteration of the last row EventReport wrote, plus one,
+	// so that a simulation that has written nothing holds 0 here whatever its
+	// iteration. It stops the same iteration being written twice.
+	reported int
 	// Vaccinating latches on when EventVaccinateAnimals first finds its
 	// conditions met, so that a campaign does not stop if prevalence falls.
 	Vaccinating bool
@@ -216,10 +224,12 @@ func (s *Simulation) runEvents(events []Event) {
 // then the after events once.
 func (s *Simulation) Run() {
 	s.runEvents(s.Parameters.Before)
+	s.iterating = true
 	for range s.Parameters.Sim.Iterations {
 		s.Iteration++
 		s.compact()
 		s.runEvents(s.Parameters.During)
 	}
+	s.iterating = false
 	s.runEvents(s.Parameters.After)
 }

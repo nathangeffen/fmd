@@ -73,7 +73,7 @@ becomes usable from a configuration file.
 | `EventImmunityWanes` | immunity decays exponentially | `wane` |
 | `EventVaccinateAnimals` | whole cells are vaccinated, immunity building over several steps | `vaccinate` |
 | `EventFreeVirionsDie` | free virions in a cell decay | `die` |
-| `EventReport` | writes a CSV row | |
+| `EventReport` | writes a CSV row, every `sim.report_every` iterations | |
 
 The course of an infection is the three within-host events together. Growth,
 clearance and shedding are proportions of the current load, so their product
@@ -110,6 +110,13 @@ worker and will not run on a small machine.
 
 Output
 ------
+
+`sim.report_every` sets how many iterations pass between rows inside the
+loop. Analysing the whole population costs about a tenth of an iteration on a
+country-sized grid, so reporting weekly saves about 8%; the bigger gain is an
+output a twentieth of the size. `EventReport` in `sim.after_events` writes the
+last iteration's row, which the interval would otherwise skip, and writes
+nothing when that row is already there.
 
 One CSV row per report: `sample`, `run`, `iteration`, `animals`,
 `cells_infected`, `animals_infected`, `animal_vl`, `free_vl`,
