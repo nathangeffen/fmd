@@ -433,32 +433,60 @@ func EventAnimalsDie(s *Simulation) {
 
 // BirthParams are the variables of EventAnimalsBirth.
 type BirthParams struct {
-	Risk float64 `cfg:"risk" default:"0.0005" help:"risk an animal gives birth per time step"`
+	Risk             float64 `cfg:"risk" default:"0.0005" help:"risk an animal gives birth per time step"`
+	SdRisk           float64 `cfg:"sd_risk" default:"0" help:"sd of that risk between cells and time steps; 0 for the same risk everywhere"`
+	MaternalImmunity float64 `cfg:"maternal_immunity" default:"0.8" help:"proportion of its cell's mean immunity a calf is born with, from 0 to 1"`
 }
 
 func (p *BirthParams) Name() string { return "birth" }
 func (p *BirthParams) Params() any  { return p }
 
-// EventAnimalsBirth: animals give birth, adding animals to their own cell. Each
-// animal of the cell runs birth.risk, whether or not it is infected. There is no
-// vertical transmission, so the young are born with no virions and no immunity,
-// and the young born in a time step cannot themselves give birth in it. A cell
+// EventAnimalsBirth: animals give birth, adding animals to their own cell.
+// There is no vertical transmission, so a calf is born with no virions, and
+// the calves born in a time step cannot themselves give birth in it. A cell
 // with no animals gains none: only EventAnimalsLongDistance can repopulate it.
 //
-// Maternal immunity is worth revisiting now that EventImmunityWanes exists: a
-// calf that inherited some of its dam's immunity would lose it over time, as a
-// real one does, rather than keeping it for the whole run.
+// How many are born is drawn once for the cell, as birth.risk of the animals
+// that were there before any calf was, rather than by a coin flip for each
+// animal. That is a draw per cell instead of one per animal, which on a
+// country-sized grid is 250,000 rather than twelve million, and it costs the
+// event its walk over every animal as well. What it gives up is small: a cell
+// of 48 at a risk of 0.0008 expects 0.0384 calves a day, and a binomial draw
+// and a randomly rounded proportion differ there in the fourth decimal place
+// of their variance. birth.sd_risk, 0 by default, spreads the rate between
+// cells and time steps, which is a better likeness of herds that calve at
+// different rates than coin flipping ever was.
+//
+// A calf is born with birth.maternal_immunity of the mean immunity of its
+// cell, for the antibodies it takes from its dam's colostrum; at 0 it is born
+// susceptible, as calves were before that parameter existed. Only a cell that
+// has a calf is walked for its mean, which is a few per cent of them.
+//
+// The herd's mean stands in for its dams', since the model has no sex or age,
+// and EventImmunityWanes then takes the calf's immunity away at the same rate
+// as every other animal's. Real maternal antibody is gone in four to six
+// months, so the model holds onto it several times too long.
 func EventAnimalsBirth(s *Simulation) {
 	p := &s.Parameters.Birth
+	lnRisk := NewLogNormal(p.Risk, p.SdRisk)
+	maternal := min(max(p.MaternalImmunity, 0), 1)
 	for _, c := range s.populatedCells() {
 		cell := &s.Cells[c]
-		born := 0
-		for range len(cell.Animals) { // the animals there before any are born
-			if rand.Float64() < p.Risk {
-				born++
-			}
+		born := proportionOf(lnRisk, uint64(len(cell.Animals)))
+		if born == 0 {
+			continue
 		}
-		cell.Animals = append(cell.Animals, make([]Animal, born)...)
+		var immune float32
+		if maternal > 0 {
+			var total float64
+			for _, animal := range cell.Animals {
+				total += float64(animal.immune)
+			}
+			immune = float32(maternal * total / float64(len(cell.Animals)))
+		}
+		for range born {
+			cell.Animals = append(cell.Animals, Animal{immune: immune})
+		}
 	}
 }
 

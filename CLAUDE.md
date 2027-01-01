@@ -69,7 +69,7 @@ becomes usable from a configuration file.
 | `EventAnimalsLongDistance` | animals are moved to another cell with animals, anywhere on the grid | `transport` |
 | `EventVirionsIntoAnimals` | free virions infect susceptible animals at risk V/(V+k) | `infect` |
 | `EventAnimalsDie` | animals die, the infected at a higher risk, and a carcass's virions are left in the cell | `death` |
-| `EventAnimalsBirth` | animals give birth, the young susceptible and uninfected | `birth` |
+| `EventAnimalsBirth` | a count of calves is drawn per cell, each born uninfected and with `birth.maternal_immunity` of its cell's mean immunity | `birth` |
 | `EventImmunityWanes` | immunity decays exponentially | `wane` |
 | `EventVaccinateAnimals` | whole cells are vaccinated, immunity building over several steps | `vaccinate` |
 | `EventFreeVirionsDie` | free virions in a cell decay | `die` |
@@ -152,7 +152,9 @@ Known simplifications
   has to stand in for offtake as well if a herd is to stay the same size.
 - Vaccine-derived immunity wanes at the same rate as immunity from infection,
   which is about three times too slow.
-- Calves are born with no maternal immunity.
+- A calf takes its maternal immunity from its cell's mean, which stands in
+  for its dam's, and then loses it at the rate every other animal does. Real
+  maternal antibody is gone several times sooner.
 - `spread.mean_prop` cannot be carried between resolutions: diffusion goes as
   the proportion times the square of the cell size, and the eight-neighbour
   kernel cannot spread virus fast enough across the ground on a fine grid.

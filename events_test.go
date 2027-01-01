@@ -948,7 +948,8 @@ func TestAnimalsBirthRisk(t *testing.T) {
 	s := &Simulation{Cells: []Cell{{Animals: make([]Animal, n)}}}
 	s.Parameters.Birth = BirthParams{Risk: 0.1}
 	EventAnimalsBirth(s)
-	// The standard error is about 0.001.
+	// The count is drawn once for the cell, so with no sd it is exact but for
+	// the rounding.
 	if prop := float64(len(s.Cells[0].Animals)-n) / n; prop < 0.09 || prop > 0.11 {
 		t.Errorf("%g of the animals gave birth, want about 0.1", prop)
 	}
@@ -1266,5 +1267,66 @@ func TestInfectionRisk(t *testing.T) {
 	prop := float64(s.Analyze().AnimalsInfected) / n
 	if prop < 0.24 || prop > 0.26 {
 		t.Errorf("proportion infected is %g, want about 0.25", prop)
+	}
+}
+
+// TestAnimalsBirthMaternalImmunity checks that a calf is born with its share
+// of the mean immunity of the cell it is born into.
+func TestAnimalsBirthMaternalImmunity(t *testing.T) {
+	s := &Simulation{Cells: []Cell{{Animals: []Animal{
+		{immune: 1}, {immune: 0.5}, {}, // a mean of 0.5
+	}}}}
+	s.Parameters.Birth = BirthParams{Risk: 1, MaternalImmunity: 0.8}
+	EventAnimalsBirth(s)
+	young := s.Cells[0].Animals[3:]
+	if len(young) != 3 {
+		t.Fatalf("%d calves were born, want 3", len(young))
+	}
+	for i, calf := range young {
+		// 0.8 of the mean of 0.5, and the dams' own immunity is untouched.
+		if want := float32(0.4); calf != (Animal{immune: want}) {
+			t.Errorf("calf %d is %+v, want immunity %g and nothing else", i, calf, want)
+		}
+	}
+	if a := s.Cells[0].Animals[0]; a.immune != 1 {
+		t.Errorf("the first dam is %+v, want her immunity unchanged", a)
+	}
+}
+
+// TestAnimalsBirthMaternalImmunityExcludesCalves checks that the mean is of
+// the herd as it was, so the calves of one time step do not lower each
+// other's share of it.
+func TestAnimalsBirthMaternalImmunityExcludesCalves(t *testing.T) {
+	s := &Simulation{Cells: []Cell{{Animals: []Animal{{immune: 1}, {immune: 1}}}}}
+	s.Parameters.Birth = BirthParams{Risk: 1, MaternalImmunity: 1}
+	EventAnimalsBirth(s)
+	for i, animal := range s.Cells[0].Animals {
+		if animal.immune != 1 {
+			t.Errorf("animal %d has immunity %g, want 1", i, animal.immune)
+		}
+	}
+}
+
+// TestAnimalsBirthSdRiskSpreads checks that birth.sd_risk varies the number
+// born between cells, and that the mean stays where birth.risk puts it.
+func TestAnimalsBirthSdRiskSpreads(t *testing.T) {
+	const cells, animals = 2_000, 100
+	s := &Simulation{Cells: make([]Cell, cells)}
+	for i := range s.Cells {
+		s.Cells[i].Animals = make([]Animal, animals)
+	}
+	s.Parameters.Birth = BirthParams{Risk: 0.1, SdRisk: 0.05}
+	EventAnimalsBirth(s)
+	born, counts := 0, map[int]int{}
+	for _, cell := range s.Cells {
+		counts[len(cell.Animals)-animals]++
+		born += len(cell.Animals) - animals
+	}
+	if len(counts) < 3 {
+		t.Errorf("the cells gave birth %v, want a spread of counts", counts)
+	}
+	// The standard error of the mean is about 0.0001.
+	if prop := float64(born) / (cells * animals); prop < 0.095 || prop > 0.105 {
+		t.Errorf("%g of the animals gave birth, want about 0.1", prop)
 	}
 }
