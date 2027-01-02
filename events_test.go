@@ -14,10 +14,18 @@ func TestAnalyze(t *testing.T) {
 		{Animals: []Animal{{immune: 0.25, vaccinated: 3}, {vaccinated: 1}}, FreeVirions: 20},
 		{Animals: []Animal{{Virions: 1}}},
 	}}
+	// With no threshold set, every uninfected animal short of complete
+	// immunity is susceptible: the two at 0.5 and 0.25, and the one at 0.
 	want := Summary{Animals: 6, CellsInfected: 2, AnimalsInfected: 3, AnimalViralLoad: 13,
-		FreeViralLoad: 120, Immunity: 1.75, AnimalsVaccinating: 2}
+		FreeViralLoad: 120, Immunity: 1.75, AnimalsVaccinating: 2, AnimalsSusceptible: 3}
 	if got := s.Analyze(); got != want {
 		t.Errorf("got %+v, want %+v", got, want)
+	}
+	// A threshold of 0.4 protects the animal at 0.5, leaving two susceptible.
+	s.Parameters.Infect.ImmuneThreshold = 0.4
+	want.AnimalsSusceptible = 2
+	if got := s.Analyze(); got != want {
+		t.Errorf("with a threshold of 0.4 got %+v, want %+v", got, want)
 	}
 	// Six animals share 1.75 immunity between them.
 	if got := want.MeanImmunity(); math.Abs(got-0.2916666666666667) > 1e-12 {

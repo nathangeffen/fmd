@@ -97,11 +97,15 @@ func TestRandomlyPopulate(t *testing.T) {
 			var want Summary
 			if tt.populated {
 				want.Animals = cells * 20
+				// Nothing sets a threshold here, so an uninfected animal with
+				// no immunity at all is susceptible.
+				want.AnimalsSusceptible = cells * 20
 			}
 			if tt.infected {
 				want.CellsInfected = cells
 				want.AnimalsInfected = cells * 20
 				want.AnimalViralLoad = cells * 20 * 1000
+				want.AnimalsSusceptible = 0 // all of them are infected
 			}
 			if got := s.Analyze(); got != want {
 				t.Errorf("got %+v, want %+v", got, want)

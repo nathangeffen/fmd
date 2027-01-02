@@ -750,7 +750,8 @@ type Output struct {
 var outputFields = []string{
 	"sample", "run",
 	"iteration", "animals", "cells_infected", "animals_infected", "animal_vl", "free_vl",
-	"mean_immunity", "animals_vaccinating", "deaths_infected", "deaths_other",
+	"mean_immunity", "animals_vaccinating", "animals_susceptible",
+	"deaths_infected", "deaths_other",
 	"infections",
 }
 
@@ -763,6 +764,16 @@ type Summary struct {
 	FreeViralLoad      uint64  // virions free in cells
 	Immunity           float64 // the animals' immunity, totalled
 	AnimalsVaccinating uint64  // animals whose vaccine has yet to take full effect
+	// AnimalsSusceptible is the animals that can still be infected: not
+	// infected now, and with immunity below infect.immune_threshold, which is
+	// the immunity that blocks infection outright. With no threshold set
+	// nothing blocks it but complete immunity, so that is the mark instead.
+	//
+	// It is the pool everything else runs on, and the mean immunity cannot
+	// stand in for it: a herd averaging 0.86 against a threshold of 0.8 may
+	// be almost wholly protected or a third susceptible, and the two behave
+	// nothing alike.
+	AnimalsSusceptible uint64
 }
 
 // MeanImmunity is the immunity of the average animal, from 0 to 1.
@@ -776,6 +787,11 @@ func (sum Summary) MeanImmunity() float64 {
 // Analyze returns a summary of the current state of the simulation.
 func (s *Simulation) Analyze() Summary {
 	var sum Summary
+	// The immunity at which an animal stops being susceptible at all.
+	protected := s.Parameters.Infect.ImmuneThreshold
+	if protected <= 0 {
+		protected = 1
+	}
 	for _, c := range s.infectiousCells() {
 		sum.FreeViralLoad += s.Cells[c].FreeVirions
 	}
@@ -792,6 +808,8 @@ func (s *Simulation) Analyze() Summary {
 				sum.AnimalsInfected++
 				sum.AnimalViralLoad += uint64(animal.Virions)
 				cellInfected = true
+			} else if float64(animal.immune) < protected {
+				sum.AnimalsSusceptible++
 			}
 		}
 		if cellInfected {
@@ -830,6 +848,7 @@ func EventReport(s *Simulation) {
 		strconv.FormatUint(sum.FreeViralLoad, 10),
 		formatRounded(sum.MeanImmunity()),
 		strconv.FormatUint(sum.AnimalsVaccinating, 10),
+		strconv.FormatUint(sum.AnimalsSusceptible, 10),
 		strconv.FormatUint(s.DeathsInfected, 10),
 		strconv.FormatUint(s.DeathsOther, 10),
 		strconv.FormatUint(s.Infections, 10),

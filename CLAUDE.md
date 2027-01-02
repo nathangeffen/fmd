@@ -215,8 +215,13 @@ nothing when that row is already there.
 
 One CSV row per report: `sample`, `run`, `iteration`, `animals`,
 `cells_infected`, `animals_infected`, `animal_vl`, `free_vl`,
-`mean_immunity`, `animals_vaccinating`, `deaths_infected`, `deaths_other`,
-`infections`, then a column per drawn variable. The two death columns and
+`mean_immunity`, `animals_vaccinating`, `animals_susceptible`,
+`deaths_infected`, `deaths_other`, `infections`, then a column per drawn
+variable. `animals_susceptible` is the animals that can still be infected:
+not infected now, and with immunity below `infect.immune_threshold`, or below
+1 where no threshold is set. It is the pool the epidemic runs on, and
+`mean_immunity` cannot stand in for it, since a herd averaging 0.86 against a
+threshold of 0.8 may be almost wholly protected or a third susceptible. The two death columns and
 `infections` are running totals, so an iteration's deaths or infections are
 the difference between two rows. `animals_infected` is how many are infected
 at that moment and `infections` how many have ever been, so comparing two
