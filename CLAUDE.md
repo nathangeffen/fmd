@@ -66,7 +66,7 @@ becomes usable from a configuration file.
 | --- | --- | --- |
 | `EventAnimalVirionsGrow` | an infected animal's load grows logistically, the growth tapering to nothing over `grow.steps_to_stop` steps | `grow` |
 | `EventAnimalVirionsDie` | the animal clears a proportion of its load | `clear` |
-| `EventLeakVirionsFromAnimals` | an infected animal sheds into its cell's free virions | `leak` |
+| `EventLeakVirionsFromAnimals` | an infected animal sheds into its cell's free virions, once its infection is `leak.latent_steps` old | `leak` |
 | `EventVirionsToNeighbouringCells` | free virions move to the eight neighbours, and off the edge are lost | `spread` |
 | `EventAnimalsLongDistance` | animals are moved to another cell with animals, anywhere on the grid | `transport` |
 | `EventVirionsIntoAnimals` | free virions infect susceptible animals at risk V/(V+k), scaled by what is left of their immunity, unless that immunity is at or above `infect.immune_threshold`, which blocks infection outright | `infect` |
@@ -98,10 +98,20 @@ as a second wave once immunity has waned past it. The threshold is kept above
 `vaccinate.efficacy`, since an FMD vaccine is not sterilising: Knight-Jones
 et al. (2014) measured 63% protection against infection.
 
-`grow.steps_to_stop` and `infect.k` have to move together. The first sets
-both how long an animal is infectious and how high its load climbs, and the
-second is measured against that load, so changing one alone turns the
-epidemic off or makes it permanent.
+`leak.latent_steps` keeps a freshly infected animal from shedding while the
+virus multiplies inside it. Its load still grows, so it sheds more once it
+starts, and it counts as infected throughout, in the CSV as everywhere else:
+it is infected, just not yet infectious. The counter it reads,
+`Animal.timeStepsInfected`, is advanced by `EventAnimalVirionsGrow`, so an
+event list without that event leaves every animal latent for ever.
+
+`grow.steps_to_stop`, `leak.latent_steps` and `infect.k` have to move
+together. The first sets both how long an animal is infectious and how high
+its load climbs; the second decides how much of that course is spent
+shedding; and the third is measured against what is shed. On
+the current settings an animal climbs for four days, sheds for five from day
+three, and is clear by day nine. Change one of the three alone and the
+epidemic goes out or never ends.
 
 Configuration
 -------------
@@ -203,10 +213,12 @@ Known simplifications
   kernel cannot spread virus fast enough across the ground on a fine grid.
 - Animals within a cell mix freely, and a cell's animals are one pool rather
   than separate herds.
-- There is no latent period: an animal sheds from the day it is infected.
-  Mardones et al. (2010) put the latent period at 3.1 to 4.8 days and the
-  infectious period at 3.3 to 5.7 days, which `grow.steps_to_stop` 3 is set
-  to match.
+- A national epidemic here infects a far larger share of the herd than any
+  recorded one: the peak is around a fifth of all cattle at once, where the
+  United Kingdom in 2001 lost some 2,026 premises out of roughly 190,000.
+  Under-reporting cannot account for two orders of magnitude, so the virus
+  moves between cells too readily. That is `spread.mean_prop` and
+  `transport.risk`, and it is not yet addressed.
 - The population starts with no immunity anywhere, which suits an
   introduction into a clean country better than it suits South Africa, where
   the disease has been circulating since 2021.

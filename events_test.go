@@ -252,6 +252,52 @@ func TestLeakingSomeDoesNotClear(t *testing.T) {
 // With grow.steps_to_stop unset, growth never slackens and the counter is
 // never touched: every configuration written before the parameter existed
 // behaves as it did.
+// An animal sheds nothing until its infection is leak.latent_steps old, and
+// then sheds as usual.
+func TestLeakLatentSteps(t *testing.T) {
+	const latent = 3
+	for age := range uint16(6) {
+		s := &Simulation{Cells: []Cell{{Animals: []Animal{{Virions: 10_000, timeStepsInfected: age}}}}}
+		s.Parameters.Leak = LeakParams{MeanProp: 0.1, LatentSteps: latent}
+		EventLeakVirionsFromAnimals(s)
+		shed := s.Cells[0].FreeVirions
+		if age < latent {
+			if shed != 0 {
+				t.Errorf("an animal infected %d steps ago shed %d virions, want none", age, shed)
+			}
+			continue
+		}
+		if shed < 900 || shed > 1100 {
+			t.Errorf("an animal infected %d steps ago shed %d virions, want about 1000", age, shed)
+		}
+	}
+}
+
+// A latent animal leaves its cell out of the infectious set, so nothing it
+// has not shed can infect anything.
+func TestLeakLatentCellNotInfectious(t *testing.T) {
+	s := &Simulation{Cells: []Cell{{Animals: []Animal{{Virions: 10_000}}}}}
+	s.Parameters.Leak = LeakParams{MeanProp: 0.1, LatentSteps: 2}
+	EventLeakVirionsFromAnimals(s)
+	if n := len(s.infectiousCells()); n != 0 {
+		t.Errorf("%d cells are infectious, want none while the animal is latent", n)
+	}
+	if v := s.Cells[0].Animals[0].Virions; v != 10_000 {
+		t.Errorf("the latent animal has %d virions, want its load untouched at 10000", v)
+	}
+}
+
+// The default of 0 sheds from the first step, as the model did before the
+// parameter existed.
+func TestLeakWithoutLatentShedsAtOnce(t *testing.T) {
+	s := &Simulation{Cells: []Cell{{Animals: []Animal{{Virions: 10_000}}}}}
+	s.Parameters.Leak = LeakParams{MeanProp: 0.1}
+	EventLeakVirionsFromAnimals(s)
+	if shed := s.Cells[0].FreeVirions; shed < 900 || shed > 1100 {
+		t.Errorf("shed %d virions on the first step, want about 1000", shed)
+	}
+}
+
 func TestGrowWithoutStepsToStopIsFlat(t *testing.T) {
 	s := &Simulation{Cells: []Cell{{Animals: []Animal{{Virions: 1000}}}}}
 	s.Parameters.Grow = GrowParams{MeanProp: 1, MaxVirions: 1e9}
@@ -265,8 +311,10 @@ func TestGrowWithoutStepsToStopIsFlat(t *testing.T) {
 			t.Fatalf("growth %d multiplied %d virions by %g, want 2", i+1, last, ratio)
 		}
 		last = got
-		if n := s.Cells[0].Animals[0].timeStepsInfected; n != 0 {
-			t.Fatalf("the counter is %d, want it untouched at 0", n)
+		// The counter still runs, because leak.latent_steps reads it; it is
+		// only the taper that grow.steps_to_stop 0 switches off.
+		if n := s.Cells[0].Animals[0].timeStepsInfected; int(n) != i+1 {
+			t.Fatalf("the counter is %d after %d steps, want %d", n, i+1, i+1)
 		}
 	}
 }
@@ -296,22 +344,35 @@ func TestGrowStepsToStopTapers(t *testing.T) {
 	}
 }
 
-// The counter stops at grow.steps_to_stop however long the animal is
-// infected, so a uint16 cannot wrap and growth stays off.
+// The counter runs on past grow.steps_to_stop, because leak.latent_steps
+// reads it, but growth stays off once it is there.
 func TestGrowStepsToStopClamps(t *testing.T) {
 	s := &Simulation{Cells: []Cell{{Animals: []Animal{{Virions: 1_000_000}}}}}
 	s.Parameters.Grow = GrowParams{MeanProp: 1, MaxVirions: 1e18, StepsToStop: 3}
 	for range 1000 {
 		EventAnimalVirionsGrow(s)
 	}
-	if got := s.Cells[0].Animals[0].timeStepsInfected; got != 3 {
-		t.Errorf("the counter is %d, want it held at 3", got)
+	if got := s.Cells[0].Animals[0].timeStepsInfected; got != 1000 {
+		t.Errorf("the counter is %d after 1000 steps, want 1000", got)
 	}
 	// Three steps of growth by 2/3, 1/3 and 0, and nothing after. Random
 	// rounding can move the result by a virion or two.
 	want := 1_000_000 * (5.0 / 3) * (4.0 / 3)
 	if got := float64(s.Cells[0].Animals[0].Virions); got < want-5 || got > want+5 {
 		t.Errorf("the animal has %g virions, want about %g", got, want)
+	}
+}
+
+// However long an animal stays infected the counter stops short of wrapping,
+// which would put a long infection back into its latent period.
+func TestGrowCounterDoesNotWrap(t *testing.T) {
+	s := &Simulation{Cells: []Cell{{Animals: []Animal{{Virions: 1000, timeStepsInfected: math.MaxUint16 - 2}}}}}
+	s.Parameters.Grow = GrowParams{MeanProp: 1, MaxVirions: 1e18, StepsToStop: 3}
+	for range 10 {
+		EventAnimalVirionsGrow(s)
+	}
+	if got := s.Cells[0].Animals[0].timeStepsInfected; got != math.MaxUint16 {
+		t.Errorf("the counter is %d, want it held at %d", got, uint16(math.MaxUint16))
 	}
 }
 

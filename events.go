@@ -61,8 +61,9 @@ func proportionOf[T ~uint32 | ~uint64](ln LogNormal, n T) T {
 
 // LeakParams are the variables of EventLeakVirionsFromAnimals.
 type LeakParams struct {
-	MeanProp float64 `cfg:"mean_prop" default:"0.1" help:"mean proportion of virions shed from animal per time step"`
-	SdProp   float64 `cfg:"sd_prop" default:"0.01" help:"sd of proportion of virions shed from animal per time step"`
+	MeanProp    float64 `cfg:"mean_prop" default:"0.1" help:"mean proportion of virions shed from animal per time step"`
+	SdProp      float64 `cfg:"sd_prop" default:"0.01" help:"sd of proportion of virions shed from animal per time step"`
+	LatentSteps int     `cfg:"latent_steps" default:"0" help:"time steps after infection before an animal starts shedding; 0 for none"`
 }
 
 func (p *LeakParams) Name() string { return "leak" }
@@ -74,14 +75,20 @@ func (p *LeakParams) Params() any  { return p }
 // from the lognormal with leak.mean_prop and leak.sd_prop. An animal with no
 // virions is not infected and sheds nothing, and an animal that sheds the last
 // of its own has cleared the infection: see Animal.cleared.
+// leak.latent_steps holds an animal back from shedding for its first steps,
+// while the virus multiplies inside it and nothing leaves. The load still
+// grows, so the animal is more infectious when it does start. It counts as
+// infected throughout, in the CSV as everywhere else: it is infected, just
+// not yet infectious.
 func EventLeakVirionsFromAnimals(s *Simulation) {
 	p := &s.Parameters.Leak
 	lnLeak := NewLogNormal(p.MeanProp, p.SdProp)
+	latent := uint16(min(max(p.LatentSteps, 0), math.MaxUint16))
 	for _, c := range s.populatedCells() {
 		cell := &s.Cells[c]
 		for i := range cell.Animals {
 			animal := &cell.Animals[i]
-			if animal.Virions == 0 {
+			if animal.Virions == 0 || animal.timeStepsInfected < latent {
 				continue
 			}
 			virions := proportionOf(lnLeak, animal.Virions)
@@ -198,8 +205,10 @@ func (p *GrowParams) Params() any  { return p }
 // before the parameter existed, and every configuration written then behaves
 // as it did. The count lives in Animal.timeStepsInfected, which this event
 // advances and Animal.cleared puts back to 0, so an animal infected a second
-// time starts its course afresh. An event list without this event never
-// advances it, and clearance is then flat.
+// time starts its course afresh. The count runs on past grow.steps_to_stop,
+// because leak.latent_steps reads it too; only the growth stops there. An
+// event list without this event never advances it, so clearance is then flat
+// and no animal ever comes out of its latent period.
 func EventAnimalVirionsGrow(s *Simulation) {
 	p := &s.Parameters.Grow
 	lnGrow := NewLogNormal(p.MeanProp, p.SdProp)
@@ -217,14 +226,14 @@ func EventAnimalVirionsGrow(s *Simulation) {
 				animal.cleared()
 				continue
 			}
+			if animal.timeStepsInfected < math.MaxUint16 {
+				animal.timeStepsInfected++ // clamped, so a uint16 cannot wrap
+			}
 			// How much of its growth the infection has left, from all of it on
 			// the step after infection to none once it has run its course.
 			ramp := 1.0
 			if steps > 0 {
-				if animal.timeStepsInfected < steps {
-					animal.timeStepsInfected++ // clamped, so a uint16 cannot wrap
-				}
-				ramp = 1 - float64(animal.timeStepsInfected)/float64(steps)
+				ramp = max(1-float64(animal.timeStepsInfected)/float64(steps), 0)
 			}
 			v := float64(animal.Virions)
 			// Always rounding down would stop a small load from ever growing.
