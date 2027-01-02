@@ -30,7 +30,7 @@ The files
 | `events.go` | every event, its parameter group, and the CSV output |
 | `config.go` | parsing a configuration file into `Spec`s, and applying them by reflection |
 | `parameters.go` | `Parameters`, which groups own variables, and loading and checking them |
-| `population.go` | the initial population, from `init.cell` lines or `init.random` |
+| `population.go` | the initial population, from `init.cell` lines or `init.random`, scattered or in clusters |
 | `random.go` | `LogNormal` |
 | `main.go` | the worker pool: one worker per CPU over sample x run jobs |
 | `plot_curves.py` | epidemic curves from the CSV, with pandas and matplotlib |
@@ -127,8 +127,22 @@ A parameter group implements `ParamGroup` and its fields carry `cfg`,
 `default` and `help` tags; `params()` finds them by reflection, so adding a
 variable means adding a field and nothing else. `Groups()` lists every group.
 
-The population comes from either `init.cell` lines or all of the
-`init.random` variables, never both and never neither.
+The population comes from either `init.cell` lines or the `init.random`
+variables, never both and never neither. An `init.random` variable with a
+default is optional; the rest must all be set.
+
+`init.random.herds_per_cluster` puts the herds in farming districts rather
+than scattering them over the whole grid, which is what the fine grid needs
+to work at all. Scattered at `sa-160m.conf`'s five thousandths, a herd's
+nearest neighbour is fourteen cells away, so spread to the eight neighbours
+reaches nothing and an outbreak dies where it started; clustered, it runs
+cell to cell inside a district and waits on `transport` to reach the next
+one. A cluster is a disc holding that many herds at `cluster_density`, so its
+radius follows from the two and no distance is named: a cluster is so many
+herds whatever a cell measures, where a cluster of so many kilometres would
+be a different shape on every grid. 0 keeps the old uniform scattering, which
+is what the coarse configurations use, since at a quarter of cells occupied a
+herd's neighbours are herds however they are arranged.
 
 The examples: `quick.conf` is the one to try things on, South Africa at
 1.5 km shrunk to a 300x300 grid and run twelve times, which takes well under
@@ -215,6 +229,9 @@ Known simplifications
 - A calf takes its maternal immunity from its cell's mean, which stands in
   for its dam's, and then loses it at the rate every other animal does. Real
   maternal antibody is gone several times sooner.
+- Clusters are placed uniformly over the grid, so farming districts are
+  evenly spread even though the herds within them are not. The Karoo still
+  carries as many districts as KwaZulu-Natal, and the sea carries some too.
 - `spread.mean_prop` cannot be carried between resolutions: diffusion goes as
   the proportion times the square of the cell size, and the eight-neighbour
   kernel cannot spread virus fast enough across the ground on a fine grid.

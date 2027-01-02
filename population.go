@@ -63,6 +63,8 @@ type RandomPopulation struct {
 	RiskAnimalInfected   float64 `cfg:"risk_animal_infected" help:"risk that an animal in such a cell is infected"`
 	MeanVirions          float64 `cfg:"mean_virions" help:"mean virions in an infected animal"`
 	SdVirions            float64 `cfg:"sd_virions" help:"sd of virions in an infected animal"`
+	HerdsPerCluster      float64 `cfg:"herds_per_cluster" default:"0" help:"mean herds in a cluster; 0 scatters them over the whole grid"`
+	ClusterDensity       float64 `cfg:"cluster_density" default:"0.25" help:"proportion of the cells inside a cluster that hold a herd"`
 }
 
 func (r *RandomPopulation) Name() string { return "init.random" }
@@ -123,16 +125,84 @@ func (s *Simulation) SetInfectedAnimals(initial InitialCell) {
 	s.Cells[s.Index(initial.Row, initial.Col)].Animals = animals
 }
 
+// clusterCells returns the cells that hold a herd when init.random.
+// herds_per_cluster asks for clustered placement, in no particular order.
+//
+// Cattle are not scattered evenly over a country; they sit in farming
+// districts with empty ground between. On a coarse grid that hardly matters,
+// since a quarter of the cells hold animals and a herd's neighbours are herds
+// whatever the arrangement. On a fine grid it decides everything: spread to
+// the eight neighbours has nowhere to go if the nearest other herd is
+// fourteen cells away, and an outbreak dies in the herd it started in.
+//
+// A cluster is a disc holding herds_per_cluster herds at cluster_density, so
+// its radius follows from the two and no distance is named anywhere. That is
+// what carries a configuration between resolutions: a cluster is so many
+// herds however large a cell is, where a cluster of so many kilometres would
+// be a different shape on every grid.
+func clusterCells(s *Simulation, r RandomPopulation) []int {
+	want := int(float64(len(s.Cells)) * r.PropCellsWithAnimals)
+	if want == 0 {
+		return nil
+	}
+	density := min(max(r.ClusterDensity, r.PropCellsWithAnimals), 1)
+	radius := math.Sqrt(r.HerdsPerCluster / (density * math.Pi))
+	span := int(radius) + 1
+	rows, cols := s.Parameters.Sim.Rows, s.Parameters.Sim.Cols
+
+	taken := make(map[int]bool, want)
+	cells := make([]int, 0, want)
+	// Clusters are dropped one at a time until the grid holds the herds the
+	// configuration asked for, so prop_cells still means what it always did.
+	// Where two overlap, or one runs off the edge into the sea, it simply
+	// holds fewer herds than its share.
+	for len(cells) < want {
+		cr, cc := rand.IntN(rows), rand.IntN(cols)
+		for dr := -span; dr <= span; dr++ {
+			for dc := -span; dc <= span; dc++ {
+				row, col := cr+dr, cc+dc
+				if row < 0 || row >= rows || col < 0 || col >= cols {
+					continue // the grid does not wrap: beyond it is not farmland
+				}
+				if float64(dr*dr+dc*dc) > radius*radius || rand.Float64() >= density {
+					continue
+				}
+				if i := s.Index(row, col); !taken[i] {
+					taken[i] = true
+					cells = append(cells, i)
+					if len(cells) == want {
+						return cells
+					}
+				}
+			}
+		}
+	}
+	return cells
+}
+
 // RandomlyPopulate puts animals, some of them infected, in randomly chosen
-// cells.
+// cells: every cell on its own with init.random.prop_cells, or in clusters
+// if init.random.herds_per_cluster asks for them.
 func (s *Simulation) RandomlyPopulate(r RandomPopulation) {
 	lnAnimals := NewLogNormal(r.MeanAnimals, r.SdAnimals)
 	lnVirions := NewLogNormal(r.MeanVirions, r.SdVirions)
-	for i := range s.Cells {
-		// Possibly put animals in a cell
-		if rand.Float64() >= r.PropCellsWithAnimals {
-			continue
+	cells := func(yield func(int) bool) {
+		if r.HerdsPerCluster > 0 {
+			for _, i := range clusterCells(s, r) {
+				if !yield(i) {
+					return
+				}
+			}
+			return
 		}
+		for i := range s.Cells {
+			// Possibly put animals in a cell
+			if rand.Float64() < r.PropCellsWithAnimals && !yield(i) {
+				return
+			}
+		}
+	}
+	for i := range cells {
 		// Populate animals
 		numAnimals := uint32(lnAnimals.Rand())
 		s.Cells[i].Animals = make([]Animal, numAnimals)

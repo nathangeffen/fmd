@@ -342,10 +342,14 @@ func (c *Config) GroupUsed(g ParamGroup) bool {
 
 // Missing returns the variables of g that have no default and that the
 // configuration file does not set.
+// Missing returns the variables of the group that the configuration does not
+// set. A variable with a default is not among them: a default is what makes a
+// variable optional, which is how a group can gain one without every
+// configuration written before it stopping to work.
 func (c *Config) Missing(g ParamGroup) []string {
 	var missing []string
 	for _, p := range params(g) {
-		if _, ok := c.spec(p); !ok {
+		if _, ok := c.spec(p); !ok && !p.hasDefault {
 			missing = append(missing, p.name)
 		}
 	}
