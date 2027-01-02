@@ -993,7 +993,8 @@ func TestAnimalsBirthYoungAreSusceptible(t *testing.T) {
 	s.Parameters.Birth = BirthParams{Risk: 1}
 	EventAnimalsBirth(s)
 	young := s.Cells[0].Animals[2:]
-	if want := []Animal{{}, {}}; !slices.Equal(young, want) {
+	// born is the iteration plus one, so a calf born on iteration 0 holds 1.
+	if want := []Animal{{born: 1}, {born: 1}}; !slices.Equal(young, want) {
 		t.Errorf("the young are %+v, want %+v", young, want)
 	}
 	// The dams are unchanged, and still at the front.
@@ -1384,7 +1385,7 @@ func TestAnimalsBirthMaternalImmunity(t *testing.T) {
 	}
 	for i, calf := range young {
 		// 0.8 of the mean of 0.5, and the dams' own immunity is untouched.
-		if want := float32(0.4); calf != (Animal{immune: want}) {
+		if want := float32(0.4); calf != (Animal{immune: want, born: 1}) {
 			t.Errorf("calf %d is %+v, want immunity %g and nothing else", i, calf, want)
 		}
 	}
@@ -1648,5 +1649,145 @@ func TestVaccinateProtectionLastsUntilImmunityWanes(t *testing.T) {
 	// 1 wanes to 0.8 in ln(0.8)/ln(0.9987) days, about 172, after the build-up.
 	if last < 165 || last > 190 {
 		t.Errorf("protection ended on day %d, want about 179", last)
+	}
+}
+
+// A calf records the iteration it was born on; an animal the simulation
+// started with has no age at all.
+func TestBirthRecordsAge(t *testing.T) {
+	s := &Simulation{Cells: []Cell{{Animals: make([]Animal, 200)}}}
+	s.Parameters.Sim.Rows, s.Parameters.Sim.Cols = 1, 1
+	s.Parameters.Birth.Risk = 1 // every animal calves, so the cell doubles
+	s.Iteration = 40
+	EventAnimalsBirth(s)
+	founders, calves := 0, 0
+	for _, animal := range s.Cells[0].Animals {
+		switch animal.age(s.Iteration) {
+		case -1:
+			founders++
+		case 0:
+			calves++
+		default:
+			t.Fatalf("an animal is %d steps old, want -1 or 0", animal.age(s.Iteration))
+		}
+	}
+	if founders != 200 || calves != 200 {
+		t.Errorf("%d founders and %d calves, want 200 of each", founders, calves)
+	}
+	// A calf born on iteration 40 is 10 steps old on iteration 50.
+	if got := s.Cells[0].Animals[200].age(50); got != 10 {
+		t.Errorf("the calf is %d steps old on iteration 50, want 10", got)
+	}
+}
+
+// A calf is vaccinated the day it reaches vaccinate.calf_steps, and on no
+// other day.
+func TestVaccinateCalvesAtTheirAge(t *testing.T) {
+	const calfSteps = 120
+	s := vaccinateGrid([]int{5}, VaccinateParams{
+		Risk: 0, Efficacy: 1, StepsToImmunity: 1, Coverage: 1, CalfSteps: calfSteps,
+	})
+	s.Vaccinating = true
+	s.Iteration = 500
+	// Calves of five different ages, one of them exactly of age.
+	for i, age := range []int{0, calfSteps - 1, calfSteps, calfSteps + 1, 400} {
+		s.Cells[0].Animals[i].born = int32(s.Iteration - age + 1)
+	}
+	EventVaccinateAnimals(s)
+	for i, want := range []bool{false, false, true, false, false} {
+		if got := s.Cells[0].Animals[i].immune > 0; got != want {
+			t.Errorf("the calf of age %d was vaccinated %v, want %v",
+				s.Iteration-int(s.Cells[0].Animals[i].born-1), got, want)
+		}
+	}
+	// An animal the simulation started with is never a calf.
+	s2 := vaccinateGrid([]int{100}, VaccinateParams{
+		Risk: 0, Efficacy: 1, StepsToImmunity: 1, Coverage: 1, CalfSteps: calfSteps,
+	})
+	s2.Vaccinating = true
+	for s2.Iteration = range 300 {
+		EventVaccinateAnimals(s2)
+	}
+	for _, animal := range s2.Cells[0].Animals {
+		if animal.immune > 0 {
+			t.Fatal("an animal the simulation started with was vaccinated as a calf")
+		}
+	}
+}
+
+// Calf vaccination waits for the campaign, keeps to the herds coverage
+// reaches, and does nothing at all when calf_steps is 0.
+func TestVaccinateCalvesFollowTheCampaign(t *testing.T) {
+	newborn := func(s *Simulation) {
+		for c := range s.Cells {
+			for i := range s.Cells[c].Animals {
+				s.Cells[c].Animals[i].born = int32(s.Iteration + 1)
+			}
+		}
+	}
+	t.Run("not before the campaign starts", func(t *testing.T) {
+		s := vaccinateGrid([]int{50}, VaccinateParams{
+			Risk: 0, Efficacy: 1, StepsToImmunity: 1, Coverage: 1, CalfSteps: 10,
+			StartPrevalence: 2, // and start_iteration 0, so no campaign ever
+		})
+		newborn(s)
+		for s.Iteration = range 20 {
+			EventVaccinateAnimals(s)
+		}
+		if vaccinated(s) != 0 {
+			t.Error("calves were vaccinated with no campaign running")
+		}
+	})
+	t.Run("only in the herds coverage reaches", func(t *testing.T) {
+		const cells = 3000
+		s := vaccinationSim(cells, VaccinateParams{
+			Risk: 0, Efficacy: 1, StepsToImmunity: 1, Coverage: 0.5, CalfSteps: 10,
+		})
+		newborn(s)
+		for s.Iteration = range 20 {
+			EventVaccinateAnimals(s)
+		}
+		if got := float64(vaccinated(s)) / cells; got < 0.45 || got > 0.55 {
+			t.Errorf("%.3f of the calves were vaccinated, want about 0.5", got)
+		}
+	})
+	t.Run("off when calf_steps is 0", func(t *testing.T) {
+		s := vaccinateGrid([]int{50}, VaccinateParams{
+			Risk: 0, Efficacy: 1, StepsToImmunity: 1, Coverage: 1, CalfSteps: 0,
+		})
+		s.Vaccinating = true
+		newborn(s)
+		for s.Iteration = range 30 {
+			EventVaccinateAnimals(s)
+		}
+		if vaccinated(s) != 0 {
+			t.Error("calves were vaccinated with calf_steps 0")
+		}
+	})
+}
+
+// Simulation.Infections is a running total of the animals the model has
+// infected, and counts an animal again if it is reinfected.
+func TestInfectionsAreCounted(t *testing.T) {
+	const animals = 500
+	s := &Simulation{Cells: []Cell{{Animals: make([]Animal, animals), FreeVirions: 1 << 20}}}
+	s.Parameters.Sim.Rows, s.Parameters.Sim.Cols = 1, 1
+	s.Parameters.Infect = InfectParams{K: 1, MeanVirions: 1000}
+	EventVirionsIntoAnimals(s)
+	if s.Infections != animals {
+		t.Fatalf("%d infections, want %d", s.Infections, animals)
+	}
+	// Clearing them and infecting again counts them a second time.
+	for i := range s.Cells[0].Animals {
+		s.Cells[0].Animals[i] = Animal{}
+	}
+	EventVirionsIntoAnimals(s)
+	if s.Infections != 2*animals {
+		t.Errorf("%d infections after a second round, want %d", s.Infections, 2*animals)
+	}
+	// An animal that is already infected is not counted again.
+	EventVirionsIntoAnimals(s)
+	if s.Infections != 2*animals {
+		t.Errorf("%d infections, want the already infected not counted again", s.Infections)
 	}
 }

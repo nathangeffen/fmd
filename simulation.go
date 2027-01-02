@@ -31,6 +31,26 @@ type Animal struct {
 	// 0 once the vaccine has taken full effect, so 0 means that nothing is
 	// building up, not that the animal has never been vaccinated.
 	vaccinated uint16
+	// born is the iteration the animal was born on, plus one, so that the
+	// zero value is an animal the simulation started with rather than one
+	// born on iteration 0. Only EventAnimalsBirth sets it, and only
+	// vaccinate.calf_steps reads it, through Animal.isCalf.
+	//
+	// It holds the iteration rather than an age so that nothing has to walk
+	// the herd every step to add a day to each animal: on a national herd
+	// that walk would cost as much as the waning event, and for a field only
+	// one parameter looks at.
+	born int32
+}
+
+// age is how many time steps old the animal is, or -1 for one the simulation
+// started with, whose age the model is never told. Only vaccinate.calf_steps
+// asks.
+func (a *Animal) age(iteration int) int {
+	if a.born <= 0 {
+		return -1
+	}
+	return iteration - int(a.born-1)
 }
 
 type Cell struct {
@@ -67,6 +87,13 @@ type Simulation struct {
 	// modelled at all, so they are in neither count.
 	DeathsInfected uint64
 	DeathsOther    uint64
+	// Infections counts the animals infected since the simulation began, a
+	// running total like the deaths, so an iteration's infections are the
+	// difference between two rows. EventVirionsIntoAnimals is the only thing
+	// that raises it, so it counts infections the model passed on and not the
+	// ones the initial population was seeded with, and an animal infected,
+	// recovered and infected again counts twice.
+	Infections uint64
 	// populated holds the cells with animals and infectious those with free
 	// virions, so that an event visits only the cells that can be affected.
 	// Most of a grid the size of a country holds nothing at all. Reach them

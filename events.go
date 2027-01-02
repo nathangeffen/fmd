@@ -145,6 +145,7 @@ func EventVirionsIntoAnimals(s *Simulation) {
 			// that is fully immune cannot be infected either way.
 			if rand.Float64() < risk*(1-float64(animal.immune)) {
 				animal.Virions = toAnimalVirions(lnVirions.Rand())
+				s.Infections++
 			}
 		}
 	}
@@ -529,8 +530,11 @@ func EventAnimalsBirth(s *Simulation) {
 			}
 			immune = float32(maternal * total / float64(len(cell.Animals)))
 		}
+		// Plus one, so that the zero value of the field stays "was here when
+		// the simulation began" even for a calf born on iteration 0.
+		bornAt := int32(min(s.Iteration+1, math.MaxInt32))
 		for range born {
-			cell.Animals = append(cell.Animals, Animal{immune: immune})
+			cell.Animals = append(cell.Animals, Animal{immune: immune, born: bornAt})
 		}
 	}
 }
@@ -589,6 +593,7 @@ type VaccinateParams struct {
 	Efficacy        float64 `cfg:"efficacy" default:"0.9" help:"probability that a vaccination protects an animal at all, from 0 to 1"`
 	StepsToImmunity int     `cfg:"steps_to_immunity" default:"14" help:"time steps a vaccinated animal takes to reach that immunity"`
 	Coverage        float64 `cfg:"coverage" default:"1" help:"proportion of herds the campaign ever reaches; the rest are never vaccinated"`
+	CalfSteps       int     `cfg:"calf_steps" default:"0" help:"age in time steps at which a calf gets its first dose, outside its herd's round; 0 for none"`
 	IntervalSteps   float64 `cfg:"interval_steps" default:"0" help:"mean time steps before a herd may be vaccinated again; 0 for no limit"`
 	SdIntervalSteps float64 `cfg:"sd_interval_steps" default:"0" help:"sd of that interval, drawn once per herd per round"`
 }
@@ -657,9 +662,30 @@ func (p *VaccinateParams) start(s *Simulation) bool {
 func EventVaccinateAnimals(s *Simulation) {
 	p := &s.Parameters.Vaccinate
 	// Immunity keeps building up even after a campaign's conditions lapse.
+	//
+	// A calf's first dose is given here rather than in the loop below,
+	// because this one already walks every animal and that one visits only
+	// the herds whose round has come up. vaccinate.calf_steps is what a herd
+	// round on its own cannot do: a herd is vaccinated every few months, so a
+	// calf born just after a round waits the whole interval, and the herd
+	// carries susceptible animals throughout.
+	calfSteps := p.CalfSteps
 	for _, c := range s.populatedCells() {
+		// A calf in a herd the campaign never reaches is not vaccinated
+		// either, and nor is one before the campaign has begun.
+		calves := calfSteps > 0 && s.Vaccinating &&
+			chosen(uint64(c), s.vaccineSalt, p.Coverage)
 		for i := range s.Cells[c].Animals {
-			if animal := &s.Cells[c].Animals[i]; animal.vaccinated > 0 {
+			animal := &s.Cells[c].Animals[i]
+			if animal.vaccinated > 0 {
+				p.vaccinate(animal)
+				continue
+			}
+			// The day it comes of age, and that day only, so a calf gets one
+			// dose and then waits for its herd's next round like the rest.
+			if calves && animal.age(s.Iteration) == calfSteps &&
+				rand.Float64() < p.Efficacy {
+				animal.vaccinated = 0
 				p.vaccinate(animal)
 			}
 		}
@@ -725,6 +751,7 @@ var outputFields = []string{
 	"sample", "run",
 	"iteration", "animals", "cells_infected", "animals_infected", "animal_vl", "free_vl",
 	"mean_immunity", "animals_vaccinating", "deaths_infected", "deaths_other",
+	"infections",
 }
 
 // Summary is the state of a simulation, totalled over its cells.
@@ -805,6 +832,7 @@ func EventReport(s *Simulation) {
 		strconv.FormatUint(sum.AnimalsVaccinating, 10),
 		strconv.FormatUint(s.DeathsInfected, 10),
 		strconv.FormatUint(s.DeathsOther, 10),
+		strconv.FormatUint(s.Infections, 10),
 	}
 	s.Output.W.Write(slices.Concat(s.Output.Before, values, s.Output.After))
 }

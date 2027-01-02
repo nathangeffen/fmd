@@ -40,10 +40,15 @@ The files
 The state
 ---------
 
-`Animal` is 12 bytes, because a national herd is tens of millions of them:
-a `uint32` viral load, `float32` immunity from 0 to 1, and two `uint16`
-counters, one for the time steps since infection and one for the time steps
-since vaccination. A `Cell` is a slice of animals and a `uint64` count of free
+`Animal` is 16 bytes, because a national herd is tens of millions of them:
+a `uint32` viral load, `float32` immunity from 0 to 1, two `uint16` counters,
+one for the time steps since infection and one for the time steps since
+vaccination, and an `int32` holding the iteration the animal was born on,
+plus one, so that the zero value is an animal the simulation started with.
+It holds a birthday rather than an age so that nothing has to walk the herd
+every step to add a day to each animal: on a country-sized grid that walk
+would cost about what the waning event does, for a field only
+`vaccinate.calf_steps` reads. A `Cell` is a slice of animals and a `uint64` count of free
 virions, which is the loads of many animals added up.
 
 `Simulation` holds the cells, the parameters, the iteration, and two sets of
@@ -125,6 +130,8 @@ A vaccination campaign is described by four numbers that do separate jobs.
 `vaccinate.risk` is how quickly the campaign reaches a herd that is due;
 `vaccinate.interval_steps` is how long before it is due again, drawn per herd
 per round so that herds do not fall into step, and 0 for no limit;
+`vaccinate.calf_steps` is the age at which a calf gets a dose of its own,
+outside its herd's round, and 0 leaves calves to wait for one.
 `vaccinate.coverage` is the proportion of herds the campaign ever reaches,
 and 0 reaches none, which is how a run with no vaccination is configured
 without changing the event list. Without an interval a campaign at the usual
@@ -209,8 +216,13 @@ nothing when that row is already there.
 One CSV row per report: `sample`, `run`, `iteration`, `animals`,
 `cells_infected`, `animals_infected`, `animal_vl`, `free_vl`,
 `mean_immunity`, `animals_vaccinating`, `deaths_infected`, `deaths_other`,
-then a column per drawn variable. The two death columns are running totals, so
-an iteration's deaths are the difference between two rows.
+`infections`, then a column per drawn variable. The two death columns and
+`infections` are running totals, so an iteration's deaths or infections are
+the difference between two rows. `animals_infected` is how many are infected
+at that moment and `infections` how many have ever been, so comparing two
+interventions is a job for `infections`: prevalence at a weekly report misses
+everything between the reports, and deaths only count the infections that
+happened to kill.
 
 Plotting
 --------
@@ -267,14 +279,12 @@ Known simplifications
   per animal. Over a few days the difference between two per-animal
   trajectories is already under a percent, and the draw was the most
   expensive thing in the model.
-- There is no calf vaccination. A campaign vaccinates whole herds, so a calf
-  born the day after its herd's round waits the whole interval for its first
-  dose, where a real programme vaccinates calves as they reach a few months.
-  It matters: at `vaccinate.efficacy` 0.63 a round leaves 37% of a herd
-  unprotected, and births add about 11% of the herd over a four-month cycle,
-  so the susceptible pool never empties and the disease stays endemic however
-  well the campaign runs. With the same campaign and births switched off, or
-  with an efficacy of 1, it is gone by the end of the second year.
+- A calf gets one dose at `vaccinate.calf_steps` and then waits for its
+  herd's rounds like everything else, where a real programme often gives a
+  calf a second dose a few weeks after the first. The model has nowhere to
+  record that a first dose has been given.
+- The cattle the simulation starts with have no age, so none of them is ever
+  a calf. `vaccinate.calf_steps` reaches only the animals born during a run.
 - Cattle leave the herd only by dying. There is no slaughter, so `death.risk`
   has to stand in for offtake as well if a herd is to stay the same size.
 - Vaccine-derived immunity wanes at the same rate as immunity from infection,
