@@ -95,9 +95,31 @@ scales the daily risk is leaky, and against a cell whose virions saturate
 `infect.k` a herd at 95% immunity is still reinfected every few weeks, so
 prevalence settles on a plateau instead of falling. Immunity at or above the
 threshold blocks infection outright, and an outbreak burns out and may return
-as a second wave once immunity has waned past it. The threshold is kept above
-`vaccinate.efficacy`, since an FMD vaccine is not sterilising: Knight-Jones
-et al. (2014) measured 63% protection against infection.
+as a second wave once immunity has waned past it.
+
+A vaccine is all or nothing for the same reason. `vaccinate.efficacy` is the
+probability that a dose protects an animal, not the immunity it reaches: a
+dose that takes carries the animal to complete immunity over
+`vaccinate.steps_to_immunity`, and one that does not leaves it exactly as it
+was. That is what Knight-Jones et al. (2014) measured, 63% of vaccinated
+animals protected against infection in the field. Read as a shield that cuts
+each day's risk by 63% instead, the same figure protects nobody: free virions
+in an infected cell run 14 to 39 times `infect.k`, so an unprotected animal's
+daily risk is about 0.97, and cutting it to 0.36 still infects the animal
+within a fortnight with probability 1. Measured on `quick.conf`, a leaky
+vaccine at 63% changed deaths by 0.4% against no vaccination at all, where a
+sterilising one at 85% cut them by 42%.
+
+How long a vaccination protects an animal is therefore not a parameter but a
+consequence: immunity of 1 waning at `wane.mean_prop` takes
+ln(`infect.immune_threshold`)/ln(1-`wane.mean_prop`) steps to fall back
+through the threshold, which on the configurations' values is about 172 days.
+With the build-up before it, an animal is susceptible for most of a week,
+then completely immune for about six months, and then abruptly no better
+protected than a leaky vaccine would leave it, which is to say not at all.
+Lengthening that means moving the threshold or the waning rate, and both of
+them belong to immunity from infection as much as to immunity from a
+vaccine.
 
 A vaccination campaign is described by four numbers that do separate jobs.
 `vaccinate.risk` is how quickly the campaign reaches a herd that is due;
@@ -245,6 +267,14 @@ Known simplifications
   per animal. Over a few days the difference between two per-animal
   trajectories is already under a percent, and the draw was the most
   expensive thing in the model.
+- There is no calf vaccination. A campaign vaccinates whole herds, so a calf
+  born the day after its herd's round waits the whole interval for its first
+  dose, where a real programme vaccinates calves as they reach a few months.
+  It matters: at `vaccinate.efficacy` 0.63 a round leaves 37% of a herd
+  unprotected, and births add about 11% of the herd over a four-month cycle,
+  so the susceptible pool never empties and the disease stays endemic however
+  well the campaign runs. With the same campaign and births switched off, or
+  with an efficacy of 1, it is gone by the end of the second year.
 - Cattle leave the herd only by dying. There is no slaughter, so `death.risk`
   has to stand in for offtake as well if a herd is to stay the same size.
 - Vaccine-derived immunity wanes at the same rate as immunity from infection,

@@ -586,7 +586,7 @@ type VaccinateParams struct {
 	Risk            float64 `cfg:"risk" default:"0.01" help:"risk a cell with animals is vaccinated per time step, once vaccination has started"`
 	StartIteration  int     `cfg:"start_iteration" default:"0" help:"iteration from which vaccination starts; 0 for no scheduled start"`
 	StartPrevalence float64 `cfg:"start_prevalence" default:"0.2" help:"proportion of animals infected at which vaccination starts; above 1 for no prevalence trigger"`
-	Efficacy        float64 `cfg:"efficacy" default:"0.9" help:"immunity a vaccinated animal reaches, from 0 to 1"`
+	Efficacy        float64 `cfg:"efficacy" default:"0.9" help:"probability that a vaccination protects an animal at all, from 0 to 1"`
 	StepsToImmunity int     `cfg:"steps_to_immunity" default:"14" help:"time steps a vaccinated animal takes to reach that immunity"`
 	Coverage        float64 `cfg:"coverage" default:"1" help:"proportion of herds the campaign ever reaches; the rest are never vaccinated"`
 	IntervalSteps   float64 `cfg:"interval_steps" default:"0" help:"mean time steps before a herd may be vaccinated again; 0 for no limit"`
@@ -600,16 +600,30 @@ func (p *VaccinateParams) Params() any  { return p }
 // its immunity towards vaccinate.efficacy. Immunity never falls here: an animal
 // that is already better protected, by recovering or by an earlier vaccine,
 // keeps what it has.
+// vaccinate carries one animal a step further into the immunity a
+// vaccination that took gives it, which is complete immunity. An animal whose
+// vaccination did not take never gets here.
+//
+// A vaccine is all or nothing here, not a proportional shield: an animal
+// either ends up protected or ends up as it was. That is what
+// vaccinate.efficacy now means, and it is what Knight-Jones et al. (2014)
+// measured, 63% of vaccinated animals protected against infection in the
+// field. Read the same 63% as a shield that cuts each day's risk and it
+// protects nobody: an animal in an infected cell meets a dose tens of times
+// infect.k every day for weeks, so its daily risk is about 0.97, and cutting
+// that to 0.36 still infects it within a fortnight with probability 1. A
+// proportion of the animals protected outright is both the evidence and the
+// only reading that survives that much exposure.
 func (p *VaccinateParams) vaccinate(animal *Animal) {
 	steps := min(max(p.StepsToImmunity, 1), math.MaxUint16)
 	animal.vaccinated++
-	target := p.Efficacy
+	target := 1.0
 	if int(animal.vaccinated) >= steps {
 		// The vaccine has taken full effect, so there is nothing left to build
 		// up and EventImmunityWanes takes the immunity from here.
 		animal.vaccinated = 0
 	} else {
-		target *= float64(animal.vaccinated) / float64(steps)
+		target = float64(animal.vaccinated) / float64(steps)
 	}
 	animal.immune = max(animal.immune, float32(target))
 }
@@ -685,6 +699,13 @@ func EventVaccinateAnimals(s *Simulation) {
 		}
 		for i := range cell.Animals {
 			animal := &cell.Animals[i]
+			// Whether a dose takes is settled here, once, rather than every
+			// step of the build-up. A dose that does not take changes
+			// nothing at all, so an animal still building up immunity from an
+			// earlier round does not lose it.
+			if rand.Float64() >= p.Efficacy {
+				continue
+			}
 			animal.vaccinated = 0 // a new vaccination starts its own build-up
 			p.vaccinate(animal)
 		}

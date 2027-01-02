@@ -1170,8 +1170,8 @@ func vaccinateGrid(counts []int, p VaccinateParams) *Simulation {
 
 // Immunity must build up in equal steps and stop at the efficacy.
 func TestVaccinationBuildsUpImmunity(t *testing.T) {
-	s := vaccinateGrid([]int{1}, VaccinateParams{Risk: 1, Efficacy: 0.8, StepsToImmunity: 4})
-	for i, want := range []float64{0.2, 0.4, 0.6, 0.8, 0.8} {
+	s := vaccinateGrid([]int{1}, VaccinateParams{Risk: 1, Efficacy: 1, StepsToImmunity: 4})
+	for i, want := range []float64{0.25, 0.5, 0.75, 1, 1} {
 		EventVaccinateAnimals(s)
 		s.Parameters.Vaccinate.Risk = 0 // vaccinate once, then only build up
 		if got := s.Cells[0].Animals[0].immune; math.Abs(float64(got)-want) > 1e-6 {
@@ -1187,24 +1187,24 @@ func TestVaccinationBuildsUpImmunity(t *testing.T) {
 // A vaccine takes effect at once if it needs no time to build up.
 func TestVaccinationWithoutDelay(t *testing.T) {
 	for _, steps := range []int{0, 1} {
-		s := vaccinateGrid([]int{1}, VaccinateParams{Risk: 1, Efficacy: 0.9, StepsToImmunity: steps})
+		s := vaccinateGrid([]int{1}, VaccinateParams{Risk: 1, Efficacy: 1, StepsToImmunity: steps})
 		EventVaccinateAnimals(s)
-		if got := s.Cells[0].Animals[0].immune; got != 0.9 {
-			t.Errorf("with %d steps to immunity the animal's immunity is %g, want 0.9", steps, got)
+		if got := s.Cells[0].Animals[0].immune; got != 1 {
+			t.Errorf("with %d steps to immunity the animal's immunity is %g, want 1", steps, got)
 		}
 	}
 }
 
 // Vaccination never lowers the immunity an animal already has.
 func TestVaccinationDoesNotLowerImmunity(t *testing.T) {
-	s := vaccinateGrid([]int{2}, VaccinateParams{Risk: 1, Efficacy: 0.5, StepsToImmunity: 10})
-	s.Cells[0].Animals[0].immune = 1 // recovered, so better protected
+	s := vaccinateGrid([]int{2}, VaccinateParams{Risk: 1, Efficacy: 1, StepsToImmunity: 10})
+	s.Cells[0].Animals[0].immune = 1 // recovered, so already fully protected
 	EventVaccinateAnimals(s)
 	if got := s.Cells[0].Animals[0].immune; got != 1 {
 		t.Errorf("the recovered animal's immunity is %g, want 1", got)
 	}
-	if got := s.Cells[0].Animals[1].immune; math.Abs(float64(got)-0.05) > 1e-6 {
-		t.Errorf("the other animal's immunity is %g, want 0.05", got)
+	if got := s.Cells[0].Animals[1].immune; math.Abs(float64(got)-0.1) > 1e-6 {
+		t.Errorf("the other animal's immunity is %g, want 0.1", got)
 	}
 }
 
@@ -1461,7 +1461,7 @@ func TestVaccinateCoverage(t *testing.T) {
 	const cells = 4000
 	for _, coverage := range []float64{0, 0.25, 0.75, 1} {
 		s := vaccinationSim(cells, VaccinateParams{
-			Risk: 1, Efficacy: 0.9, StepsToImmunity: 1, Coverage: coverage,
+			Risk: 1, Efficacy: 1, StepsToImmunity: 1, Coverage: coverage,
 		})
 		for range 50 {
 			EventVaccinateAnimals(s)
@@ -1479,7 +1479,7 @@ func TestVaccinateCoverage(t *testing.T) {
 func TestVaccinateCoverageExcludesPermanently(t *testing.T) {
 	const cells = 2000
 	s := vaccinationSim(cells, VaccinateParams{
-		Risk: 1, Efficacy: 0.9, StepsToImmunity: 1, Coverage: 0.5,
+		Risk: 1, Efficacy: 1, StepsToImmunity: 1, Coverage: 0.5,
 	})
 	EventVaccinateAnimals(s)
 	first := map[int]bool{}
@@ -1518,7 +1518,7 @@ func TestVaccinateInterval(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := vaccinationSim(cells, VaccinateParams{
-				Risk: 1, Efficacy: 0.9, StepsToImmunity: 1, Coverage: 1,
+				Risk: 1, Efficacy: 1, StepsToImmunity: 1, Coverage: 1,
 				IntervalSteps: tt.interval,
 			})
 			rounds := 0
@@ -1543,7 +1543,7 @@ func TestVaccinateInterval(t *testing.T) {
 func TestVaccinateIntervalIsDrawn(t *testing.T) {
 	const cells = 2000
 	s := vaccinationSim(cells, VaccinateParams{
-		Risk: 1, Efficacy: 0.9, StepsToImmunity: 1, Coverage: 1,
+		Risk: 1, Efficacy: 1, StepsToImmunity: 1, Coverage: 1,
 		IntervalSteps: 100, SdIntervalSteps: 25,
 	})
 	EventVaccinateAnimals(s)
@@ -1563,7 +1563,7 @@ func TestVaccinateIntervalIsDrawn(t *testing.T) {
 // long a campaign runs.
 func TestVaccinateWithoutIntervalStoresNothing(t *testing.T) {
 	s := vaccinationSim(100, VaccinateParams{
-		Risk: 1, Efficacy: 0.9, StepsToImmunity: 1, Coverage: 1,
+		Risk: 1, Efficacy: 1, StepsToImmunity: 1, Coverage: 1,
 	})
 	for range 20 {
 		EventVaccinateAnimals(s)
@@ -1571,5 +1571,82 @@ func TestVaccinateWithoutIntervalStoresNothing(t *testing.T) {
 	}
 	if len(s.vaccineEligible) != 0 {
 		t.Errorf("%d herds have an eligibility date, want none", len(s.vaccineEligible))
+	}
+}
+
+// vaccinate.efficacy is the proportion of animals a vaccination protects, not
+// the immunity each of them reaches. An animal it protects ends up completely
+// immune; the rest are left exactly as they were.
+func TestVaccinateEfficacyIsAllOrNothing(t *testing.T) {
+	const animals = 5000
+	for _, efficacy := range []float64{0, 0.25, 0.63, 1} {
+		s := vaccinateGrid([]int{animals}, VaccinateParams{
+			Risk: 1, Efficacy: efficacy, StepsToImmunity: 1, Coverage: 1,
+		})
+		EventVaccinateAnimals(s)
+		protected := 0
+		for _, animal := range s.Cells[0].Animals {
+			switch animal.immune {
+			case 1:
+				protected++
+			case 0: // the dose did not take, and nothing about it changed
+			default:
+				t.Fatalf("an animal's immunity is %g, want 0 or 1", animal.immune)
+			}
+		}
+		if got := float64(protected) / animals; math.Abs(got-efficacy) > 0.03 {
+			t.Errorf("efficacy %.2f protected %.3f of the animals", efficacy, got)
+		}
+	}
+}
+
+// A dose that does not take leaves an animal building up immunity from an
+// earlier one alone, rather than stopping it part way.
+func TestVaccinateFailedDoseChangesNothing(t *testing.T) {
+	s := vaccinateGrid([]int{1}, VaccinateParams{
+		Risk: 1, Efficacy: 1, StepsToImmunity: 10, Coverage: 1,
+	})
+	EventVaccinateAnimals(s) // immunity 0.1, still building
+	before := s.Cells[0].Animals[0]
+	s.Parameters.Vaccinate.Efficacy = 0 // every later dose fails
+	for range 5 {
+		EventVaccinateAnimals(s)
+	}
+	if got := s.Cells[0].Animals[0].immune; got <= before.immune {
+		t.Errorf("immunity is %g after five failed doses, want it still building from %g",
+			got, before.immune)
+	}
+}
+
+// An animal protected by a vaccination is immune for as long as waning takes
+// to carry it back under infect.immune_threshold, and is susceptible on
+// either side of that.
+func TestVaccinateProtectionLastsUntilImmunityWanes(t *testing.T) {
+	s := vaccinateGrid([]int{1}, VaccinateParams{
+		Risk: 1, Efficacy: 1, StepsToImmunity: 7, Coverage: 1,
+	})
+	s.Parameters.Wane.MeanProp = 0.0013
+	s.Parameters.Infect.ImmuneThreshold = 0.8
+	protected := func() bool {
+		return float64(s.Cells[0].Animals[0].immune) >= s.Parameters.Infect.ImmuneThreshold
+	}
+	first, last := -1, -1
+	for day := range 400 {
+		EventVaccinateAnimals(s)
+		s.Parameters.Vaccinate.Risk = 0 // vaccinate once, then only wane
+		EventImmunityWanes(s)
+		if protected() {
+			if first < 0 {
+				first = day
+			}
+			last = day
+		}
+	}
+	if first < 3 || first > 8 {
+		t.Errorf("protection began on day %d, want it during the build-up", first)
+	}
+	// 1 wanes to 0.8 in ln(0.8)/ln(0.9987) days, about 172, after the build-up.
+	if last < 165 || last > 190 {
+		t.Errorf("protection ended on day %d, want about 179", last)
 	}
 }
