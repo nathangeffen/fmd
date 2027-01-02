@@ -588,6 +588,9 @@ type VaccinateParams struct {
 	StartPrevalence float64 `cfg:"start_prevalence" default:"0.2" help:"proportion of animals infected at which vaccination starts; above 1 for no prevalence trigger"`
 	Efficacy        float64 `cfg:"efficacy" default:"0.9" help:"immunity a vaccinated animal reaches, from 0 to 1"`
 	StepsToImmunity int     `cfg:"steps_to_immunity" default:"14" help:"time steps a vaccinated animal takes to reach that immunity"`
+	Coverage        float64 `cfg:"coverage" default:"1" help:"proportion of herds the campaign ever reaches; the rest are never vaccinated"`
+	IntervalSteps   float64 `cfg:"interval_steps" default:"0" help:"mean time steps before a herd may be vaccinated again; 0 for no limit"`
+	SdIntervalSteps float64 `cfg:"sd_interval_steps" default:"0" help:"sd of that interval, drawn once per herd per round"`
 }
 
 func (p *VaccinateParams) Name() string { return "vaccinate" }
@@ -653,10 +656,32 @@ func EventVaccinateAnimals(s *Simulation) {
 		}
 		s.Vaccinating = true
 	}
+	// A campaign that comes round again draws its own interval for each herd,
+	// so herds do not fall into step with one another.
+	lnInterval := NewLogNormal(p.IntervalSteps, p.SdIntervalSteps)
 	for _, c := range s.populatedCells() {
 		cell := &s.Cells[c]
 		if len(cell.Animals) == 0 || rand.Float64() >= p.Risk {
 			continue
+		}
+		// vaccinate.coverage is a universal policy only partly carried out:
+		// the herds it does not reach are the same ones all run, since a herd
+		// is missed for reasons that do not change from one round to the next.
+		if !chosen(uint64(c), s.vaccineSalt, p.Coverage) {
+			continue
+		}
+		// A herd vaccinated recently is not vaccinated again. Without this a
+		// campaign at the usual risk comes round every fifty days, which is
+		// several times what any programme manages.
+		if due, done := s.vaccineEligible[int32(c)]; done && s.Iteration < due {
+			continue
+		}
+		if p.IntervalSteps > 0 {
+			// At least a step, so that an interval that is on always does
+			// something however small a draw comes out. Nothing is recorded
+			// when it is off, which keeps the map empty in that case.
+			gap := max(int(roundRandomly(lnInterval.Rand())), 1)
+			s.vaccineEligible[int32(c)] = s.Iteration + gap
 		}
 		for i := range cell.Animals {
 			animal := &cell.Animals[i]

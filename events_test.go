@@ -2,6 +2,7 @@ package main
 
 import (
 	"math"
+	"math/rand/v2"
 	"slices"
 	"testing"
 )
@@ -1152,7 +1153,13 @@ func TestWaningRestoresSusceptibility(t *testing.T) {
 
 // vaccinateGrid returns a grid of cells with the given numbers of animals.
 func vaccinateGrid(counts []int, p VaccinateParams) *Simulation {
-	s := &Simulation{Cells: make([]Cell, len(counts))}
+	// These tests are about everything in a campaign but its reach, so the
+	// campaign reaches every herd. The tests that are about its reach build
+	// their simulation with vaccinationSim and set Coverage themselves.
+	if p.Coverage == 0 {
+		p.Coverage = 1
+	}
+	s := &Simulation{Cells: make([]Cell, len(counts)), vaccineEligible: map[int32]int{}}
 	s.Parameters.Sim.Rows, s.Parameters.Sim.Cols = 1, len(counts)
 	s.Parameters.Vaccinate = p
 	for i, n := range counts {
@@ -1421,5 +1428,148 @@ func TestAnimalsBirthSdRiskSpreads(t *testing.T) {
 	// The standard error of the mean is about 0.0001.
 	if prop := float64(born) / (cells * animals); prop < 0.095 || prop > 0.105 {
 		t.Errorf("%g of the animals gave birth, want about 0.1", prop)
+	}
+}
+
+// vaccinationSim is a simulation of cells each holding one animal, ready for
+// a campaign that has already started.
+func vaccinationSim(cells int, p VaccinateParams) *Simulation {
+	s := &Simulation{Cells: make([]Cell, cells), Vaccinating: true,
+		vaccineEligible: map[int32]int{}, vaccineSalt: rand.Uint64()}
+	s.Parameters.Sim.Rows, s.Parameters.Sim.Cols = 1, cells
+	s.Parameters.Vaccinate = p
+	for i := range s.Cells {
+		s.Cells[i].Animals = []Animal{{}}
+	}
+	return s
+}
+
+// vaccinated counts the cells holding an animal with any immunity.
+func vaccinated(s *Simulation) int {
+	n := 0
+	for i := range s.Cells {
+		if s.Cells[i].Animals[0].immune > 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// vaccinate.coverage leaves herds out of the campaign for good, so running
+// for long enough does not eventually reach them.
+func TestVaccinateCoverage(t *testing.T) {
+	const cells = 4000
+	for _, coverage := range []float64{0, 0.25, 0.75, 1} {
+		s := vaccinationSim(cells, VaccinateParams{
+			Risk: 1, Efficacy: 0.9, StepsToImmunity: 1, Coverage: coverage,
+		})
+		for range 50 {
+			EventVaccinateAnimals(s)
+			s.Iteration++
+		}
+		got := float64(vaccinated(s)) / cells
+		if got < coverage-0.05 || got > coverage+0.05 {
+			t.Errorf("coverage %.2f vaccinated %.3f of the herds", coverage, got)
+		}
+	}
+}
+
+// The herds coverage leaves out are the same ones every round, so a herd that
+// is missed once is missed for the whole run.
+func TestVaccinateCoverageExcludesPermanently(t *testing.T) {
+	const cells = 2000
+	s := vaccinationSim(cells, VaccinateParams{
+		Risk: 1, Efficacy: 0.9, StepsToImmunity: 1, Coverage: 0.5,
+	})
+	EventVaccinateAnimals(s)
+	first := map[int]bool{}
+	for i := range s.Cells {
+		if s.Cells[i].Animals[0].immune > 0 {
+			first[i] = true
+		}
+	}
+	// Clear the immunity and run many more rounds. A herd left out stays out.
+	for i := range s.Cells {
+		s.Cells[i].Animals[0] = Animal{}
+	}
+	for range 30 {
+		s.Iteration++
+		EventVaccinateAnimals(s)
+	}
+	for i := range s.Cells {
+		if got := s.Cells[i].Animals[0].immune > 0; got != first[i] {
+			t.Fatalf("cell %d was vaccinated %v in the first round and %v later", i, first[i], got)
+		}
+	}
+}
+
+// vaccinate.interval_steps keeps a campaign from coming round again too soon.
+func TestVaccinateInterval(t *testing.T) {
+	const cells, interval = 500, 40
+	for _, tt := range []struct {
+		name     string
+		interval float64
+		want     int // rounds a herd gets in 200 steps
+	}{
+		{"no interval", 0, 200},
+		// Rounds fall on iterations 0, 40, 80, 120 and 160; the next would be
+		// on 200, which is past the end.
+		{"forty steps", interval, 200 / interval},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := vaccinationSim(cells, VaccinateParams{
+				Risk: 1, Efficacy: 0.9, StepsToImmunity: 1, Coverage: 1,
+				IntervalSteps: tt.interval,
+			})
+			rounds := 0
+			for range 200 {
+				// A round is visible as the cell's animal being built up from
+				// nothing again, so clear it and see if it comes back.
+				s.Cells[0].Animals[0] = Animal{}
+				EventVaccinateAnimals(s)
+				if s.Cells[0].Animals[0].immune > 0 {
+					rounds++
+				}
+				s.Iteration++
+			}
+			if rounds != tt.want {
+				t.Errorf("a herd was vaccinated %d times in 200 steps, want %d", rounds, tt.want)
+			}
+		})
+	}
+}
+
+// The interval is drawn per herd per round, so herds do not fall into step.
+func TestVaccinateIntervalIsDrawn(t *testing.T) {
+	const cells = 2000
+	s := vaccinationSim(cells, VaccinateParams{
+		Risk: 1, Efficacy: 0.9, StepsToImmunity: 1, Coverage: 1,
+		IntervalSteps: 100, SdIntervalSteps: 25,
+	})
+	EventVaccinateAnimals(s)
+	if len(s.vaccineEligible) != cells {
+		t.Fatalf("%d herds have an eligibility date, want %d", len(s.vaccineEligible), cells)
+	}
+	seen := map[int]bool{}
+	for _, due := range s.vaccineEligible {
+		seen[due] = true
+	}
+	if len(seen) < 20 {
+		t.Errorf("only %d distinct intervals were drawn over %d herds", len(seen), cells)
+	}
+}
+
+// With the interval off nothing is recorded, so the map stays empty however
+// long a campaign runs.
+func TestVaccinateWithoutIntervalStoresNothing(t *testing.T) {
+	s := vaccinationSim(100, VaccinateParams{
+		Risk: 1, Efficacy: 0.9, StepsToImmunity: 1, Coverage: 1,
+	})
+	for range 20 {
+		EventVaccinateAnimals(s)
+		s.Iteration++
+	}
+	if len(s.vaccineEligible) != 0 {
+		t.Errorf("%d herds have an eligibility date, want none", len(s.vaccineEligible))
 	}
 }

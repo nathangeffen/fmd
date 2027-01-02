@@ -82,6 +82,18 @@ type Simulation struct {
 	// costs no more than the virions moved.
 	arrived []uint64
 	touched []int32
+	// vaccineEligible holds, for each herd a campaign has reached, the
+	// iteration it may be vaccinated again, which vaccinate.interval_steps
+	// sets. Only a herd that has been vaccinated is in it, so it is as large
+	// as the occupied cells rather than the grid: on a country-sized grid
+	// that is a few tens of megabytes where an entry per cell would be
+	// hundreds. A herd that is not in it has never been vaccinated.
+	vaccineEligible map[int32]int
+	// vaccineSalt picks which herds vaccinate.coverage leaves out, through
+	// chosen, so that the same herds are left out all run and a different
+	// set is left out in the next one. A programme misses a herd because it
+	// is remote or has no dip tank, and those reasons do not resample.
+	vaccineSalt uint64
 }
 
 // cellSet is a set of cells, which an event walks instead of the whole grid.
@@ -202,8 +214,10 @@ func roundRandomly(v float64) uint64 {
 // parameters must come from Load, which checks them.
 func NewSimulation(parameters Parameters) *Simulation {
 	s := &Simulation{
-		Parameters: parameters,
-		Cells:      make([]Cell, parameters.Sim.Rows*parameters.Sim.Cols),
+		Parameters:      parameters,
+		Cells:           make([]Cell, parameters.Sim.Rows*parameters.Sim.Cols),
+		vaccineEligible: map[int32]int{},
+		vaccineSalt:     rand.Uint64(),
 	}
 	s.populate()
 	s.index()

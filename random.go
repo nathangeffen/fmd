@@ -87,3 +87,33 @@ func (s *skipper) next() bool {
 	s.left = s.gap()
 	return true
 }
+
+// mixedHash scrambles a value into a well spread uint64. It is splitmix64's
+// finalizer, which is cheap and mixes every input bit into every output one.
+//
+// It is here so that a cell can be given a fixed, random-looking membership
+// of something without a bit being stored for it. A grid the size of a
+// country has a hundred million cells, so a byte apiece is a hundred
+// megabytes, and Cell is exactly 32 bytes: a field added to it pads the
+// struct to 40 and costs 800 MB.
+func mixedHash(value uint64) uint64 {
+	value ^= value >> 30
+	value *= 0xbf58476d1ce4e5b9
+	value ^= value >> 27
+	value *= 0x94d049bb133111eb
+	value ^= value >> 31
+	return value
+}
+
+// chosen is true for a proportion of the values, the same ones every time for
+// a given salt. A proportion of 1 takes everything and 0 nothing.
+func chosen(value uint64, salt uint64, proportion float64) bool {
+	if proportion >= 1 {
+		return true
+	}
+	if proportion <= 0 {
+		return false
+	}
+	// The top 53 bits make a float64 in [0,1) exactly, as rand.Float64 does.
+	return float64(mixedHash(value^salt)>>11)/(1<<53) < proportion
+}

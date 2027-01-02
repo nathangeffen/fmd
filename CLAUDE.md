@@ -74,7 +74,7 @@ becomes usable from a configuration file.
 | `EventAnimalsDie` | animals die, the infected at a higher risk, and a carcass's virions are left in the cell | `death` |
 | `EventAnimalsBirth` | a count of calves is drawn per cell, each born uninfected and with `birth.maternal_immunity` of its cell's mean immunity | `birth` |
 | `EventImmunityWanes` | immunity decays exponentially, by a proportion drawn once per cell | `wane` |
-| `EventVaccinateAnimals` | whole cells are vaccinated, immunity building over several steps | `vaccinate` |
+| `EventVaccinateAnimals` | whole herds are vaccinated, immunity building over several steps, no oftener than `vaccinate.interval_steps` and never outside the `vaccinate.coverage` the campaign reaches | `vaccinate` |
 | `EventFreeVirionsDie` | free virions in a cell decay | `die` |
 | `EventReport` | writes a CSV row, every `sim.report_every` iterations | |
 
@@ -98,6 +98,29 @@ threshold blocks infection outright, and an outbreak burns out and may return
 as a second wave once immunity has waned past it. The threshold is kept above
 `vaccinate.efficacy`, since an FMD vaccine is not sterilising: Knight-Jones
 et al. (2014) measured 63% protection against infection.
+
+A vaccination campaign is described by four numbers that do separate jobs.
+`vaccinate.risk` is how quickly the campaign reaches a herd that is due;
+`vaccinate.interval_steps` is how long before it is due again, drawn per herd
+per round so that herds do not fall into step, and 0 for no limit;
+`vaccinate.coverage` is the proportion of herds the campaign ever reaches,
+and 0 reaches none, which is how a run with no vaccination is configured
+without changing the event list. Without an interval a campaign at the usual
+risk comes round every fifty days, several times what any programme manages;
+with `risk` 0.05 and `interval_steps` 182 a herd is done about twice a year,
+and with `risk` 0.002 and no interval about half the herds get nothing in a
+year.
+
+The herds left out by `vaccinate.coverage` are the same ones all run. A
+programme misses a herd because it is remote, or communal, or has no dip
+tank, and those reasons do not resample every six months; the fixed pockets
+of susceptible cattle that result are the point of the parameter. Which herds
+are left out is a hash of the cell index against a salt drawn once per run,
+so nothing is stored: `Cell` is exactly 32 bytes, and a field added to it
+pads the struct to 40, which is 800 MB on a hundred-million-cell grid. The
+eligibility dates that `interval_steps` needs are in a map that holds only
+the herds a campaign has reached, so it is as large as the occupied cells
+rather than the grid.
 
 `leak.latent_steps` keeps a freshly infected animal from shedding while the
 virus multiplies inside it. Its load still grows, so it sheds more once it
