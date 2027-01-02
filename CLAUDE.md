@@ -34,6 +34,7 @@ The files
 | `random.go` | `LogNormal` |
 | `main.go` | the worker pool: one worker per CPU over sample x run jobs |
 | `plot_curves.py` | epidemic curves from the CSV, with pandas and matplotlib |
+| `show.sh` | run a configuration, plot it and open the plot |
 | `fmd-review-by-claude-20270102.pdf` | a literature review of FMD: the source of every citation below |
 
 The state
@@ -155,7 +156,13 @@ an iteration's deaths are the difference between two rows.
 Plotting
 --------
 
-`python3 plot_curves.py output.csv -o curves.png` draws infected animals
+`./show.sh quick.conf` does the whole round trip: it builds the binary, runs
+the configuration, plots the result and opens it in whatever the desktop
+prefers, leaving `output-quick.csv` and `output-quick.png` behind. It takes
+`--log`, and `--no-show` to write the files and open nothing. It works from
+any directory.
+
+Underneath it, `python3 plot_curves.py output.csv -o curves.png` draws infected animals
 and infected cells against the day, every run faintly and the median over
 them solid, with `--log` for logarithmic axes. It reads the simulator's
 output as it stands: the configuration block is skipped as comments, and the
