@@ -99,9 +99,10 @@ func EventLeakVirionsFromAnimals(s *Simulation) {
 
 // InfectParams are the variables of EventVirionsIntoAnimals.
 type InfectParams struct {
-	K           int     `cfg:"k" default:"100_000" help:"K for rational function implementation of virion infectiousness"`
-	MeanVirions float64 `cfg:"mean_virions" default:"10_000" help:"mean virions in newly infected animal"`
-	SdVirions   float64 `cfg:"sd_virions" default:"2_000" help:"sd of virions in newly infected animal"`
+	K               int     `cfg:"k" default:"100_000" help:"K for rational function implementation of virion infectiousness"`
+	ImmuneThreshold float64 `cfg:"immune_threshold" default:"0" help:"immunity at or above which an animal cannot be infected at all; 0 for none"`
+	MeanVirions     float64 `cfg:"mean_virions" default:"10_000" help:"mean virions in newly infected animal"`
+	SdVirions       float64 `cfg:"sd_virions" default:"2_000" help:"sd of virions in newly infected animal"`
 }
 
 func (p *InfectParams) Name() string { return "infect" }
@@ -116,6 +117,7 @@ func (p *InfectParams) Params() any  { return p }
 func EventVirionsIntoAnimals(s *Simulation) {
 	p := &s.Parameters.Infect
 	lnVirions := NewLogNormal(p.MeanVirions, p.SdVirions)
+	threshold := p.ImmuneThreshold
 	for _, c := range s.infectiousCells() {
 		cell := &s.Cells[c]
 		if cell.FreeVirions == 0 {
@@ -124,9 +126,17 @@ func EventVirionsIntoAnimals(s *Simulation) {
 		risk := float64(cell.FreeVirions) / (float64(cell.FreeVirions) + float64(p.K))
 		for i := range cell.Animals {
 			animal := &cell.Animals[i]
-			// Immunity lowers the risk in proportion, so an animal that is
-			// fully immune cannot be infected at all.
-			if animal.Virions == 0 && rand.Float64() < risk*(1-float64(animal.immune)) {
+			if animal.Virions > 0 {
+				continue
+			}
+			// Immunity at or above the threshold is sterilising: the animal
+			// cannot be infected at all, however much virus is in its cell.
+			if threshold > 0 && float64(animal.immune) >= threshold {
+				continue
+			}
+			// Below it, immunity lowers the risk in proportion, so an animal
+			// that is fully immune cannot be infected either way.
+			if rand.Float64() < risk*(1-float64(animal.immune)) {
 				animal.Virions = toAnimalVirions(lnVirions.Rand())
 			}
 		}

@@ -34,6 +34,7 @@ The files
 | `random.go` | `LogNormal` |
 | `main.go` | the worker pool: one worker per CPU over sample x run jobs |
 | `plot_curves.py` | epidemic curves from the CSV, with pandas and matplotlib |
+| `fmd-review-by-claude-20270102.pdf` | a literature review of FMD: the source of every citation below |
 
 The state
 ---------
@@ -68,7 +69,7 @@ becomes usable from a configuration file.
 | `EventLeakVirionsFromAnimals` | an infected animal sheds into its cell's free virions | `leak` |
 | `EventVirionsToNeighbouringCells` | free virions move to the eight neighbours, and off the edge are lost | `spread` |
 | `EventAnimalsLongDistance` | animals are moved to another cell with animals, anywhere on the grid | `transport` |
-| `EventVirionsIntoAnimals` | free virions infect susceptible animals at risk V/(V+k) | `infect` |
+| `EventVirionsIntoAnimals` | free virions infect susceptible animals at risk V/(V+k), scaled by what is left of their immunity, unless that immunity is at or above `infect.immune_threshold`, which blocks infection outright | `infect` |
 | `EventAnimalsDie` | animals die, the infected at a higher risk, and a carcass's virions are left in the cell | `death` |
 | `EventAnimalsBirth` | a count of calves is drawn per cell, each born uninfected and with `birth.maternal_immunity` of its cell's mean immunity | `birth` |
 | `EventImmunityWanes` | immunity decays exponentially, by a proportion drawn once per cell | `wane` |
@@ -87,6 +88,20 @@ taper is off and growth never slackens.
 An animal whose virions reach zero has recovered: `Animal.cleared` sets
 immunity to 1 and resets the infection counter, and every event that can empty
 an animal calls it. Immunity then wanes, so the model is SIRS.
+
+`infect.immune_threshold` is what lets an epidemic end. Immunity that only
+scales the daily risk is leaky, and against a cell whose virions saturate
+`infect.k` a herd at 95% immunity is still reinfected every few weeks, so
+prevalence settles on a plateau instead of falling. Immunity at or above the
+threshold blocks infection outright, and an outbreak burns out and may return
+as a second wave once immunity has waned past it. The threshold is kept above
+`vaccinate.efficacy`, since an FMD vaccine is not sterilising: Knight-Jones
+et al. (2014) measured 63% protection against infection.
+
+`grow.steps_to_stop` and `infect.k` have to move together. The first sets
+both how long an animal is infectious and how high its load climbs, and the
+second is measured against that load, so changing one alone turns the
+epidemic off or makes it permanent.
 
 Configuration
 -------------
@@ -188,4 +203,20 @@ Known simplifications
   kernel cannot spread virus fast enough across the ground on a fine grid.
 - Animals within a cell mix freely, and a cell's animals are one pool rather
   than separate herds.
-- Nothing is calibrated against data. Every parameter is a reasoned guess.
+- There is no latent period: an animal sheds from the day it is infected.
+  Mardones et al. (2010) put the latent period at 3.1 to 4.8 days and the
+  infectious period at 3.3 to 5.7 days, which `grow.steps_to_stop` 3 is set
+  to match.
+- The population starts with no immunity anywhere, which suits an
+  introduction into a clean country better than it suits South Africa, where
+  the disease has been circulating since 2021.
+- Nothing is calibrated against data, and it is not meant to be calibrated
+  against South Africa's reported outbreak counts, which undercount: state
+  surveillance is weak, so the model should if anything run more severe than
+  what the official figures show. Every parameter is a reasoned guess.
+- Every citation in this file and in the configurations comes from
+  `fmd-review-by-claude-20270102.pdf`, which is in this directory. Read it
+  before changing a parameter that cites a source, and before adding a
+  citation of your own. Its own summaries were taken largely from abstracts
+  rather than full papers, and it is selective rather than systematic, so
+  check the paper before leaning on a number.
